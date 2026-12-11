@@ -111,27 +111,40 @@ montrer le monde change. La touche **V** (ou Options) rebascule sur la vue de de
   compatible (stick gauche : diriger, RT/A : avancer, LT : freiner, RB/X : tir, B : téléportation, croix + LB + Y :
   objets, R3 : conquête, L3 : vue 3D, View : carte, Menu : pause, avec vibrations). Le clavier reste toujours actif,
   et toucher la manette bascule automatiquement en mode Manette.
+* **Tout se fait à la manette** : dans les menus, la croix ou le stick gauche déplacent une sélection dorée de bouton
+  en bouton, A valide, B revient en arrière, le stick droit fait défiler, gauche/droite règlent les curseurs, et un
+  **clavier virtuel** s'ouvre pour écrire un pseudo ou une adresse (`client/input/MenuNavigator`,
+  `VirtualKeyboard`). En jeu, la pause, la carte (stick gauche : déplacer, A : point de passage, Y : l'effacer,
+  RB/LB : zoom), l'écran de fin et le lancement de partie se pilotent aussi à la manette. Les aides à l'écran
+  affichent les vrais boutons de la manette (A, B, X, Y, LB, RT, croix…) en mode Manette.
 * La manette est lue dans `xinput1_4.dll` de Windows avec l'API **Foreign Function & Memory** de Java SE
   (`java.lang.foreign`, Java 22+), appelée par réflexion (`client/input/Gamepad`) : aucune bibliothèque externe, et
   le projet compile toujours en Java 17 (sans manette). Java peut afficher un avertissement « restricted method » ;
   il disparaît avec l'option de la JVM `--enable-native-access=ALL-UNNAMED`.
 
-## Commandes par défaut (modifiables dans Options)
+## Commandes : aucune touche fixe
 
-| Action | Touches |
-|---|---|
-| Tourner | ← → ou Q / D |
-| Propulsion | ↑ ou Z |
-| Frein | ↓ ou S |
-| Tir | Espace ou Ctrl |
-| Téléportation | T ou Maj |
-| Pause / menu | Échap |
-| Carte du monde | Tab (molette : zoom, clic : point de passage, C : recentrer) |
-| Radar | M |
-| Vue 3D / vue de dessus 2D | V |
-| Objets de l'inventaire | 1 à 6 |
-| Conquérir le secteur | B |
-| Niveau +1 / −1 (debug, solo) | PgHaut / PgBas |
+Les 32 actions (pilotage, objets, carte, pause, menus…) se règlent dans **Options** : deux touches du clavier et un
+bouton de manette par action. Clic (ou A) sur une case puis appui sur la touche ou le bouton voulu ; clic droit pour
+vider une case ; « Touches par défaut » pour tout remettre. Une touche reprise à une autre action du même groupe lui
+est retirée (le jeu et les menus sont deux groupes séparés : Entrée peut valider dans un menu et tirer en jeu).
+
+| Action (défaut) | Clavier | Manette |
+|---|---|---|
+| Diriger | — | stick gauche (ou droit) |
+| Tourner | ← → ou Q / D | — |
+| Propulsion / frein | ↑ ou Z / ↓ ou S | RT / LT |
+| Tir | Espace ou Ctrl | RB |
+| Téléportation | T ou Maj | B |
+| Objets 1 à 6 | 1 à 6 | croix ↑ → ↓ ←, LB, Y |
+| Conquérir le secteur | B | R3 |
+| Carte du monde | Tab | View |
+| Radar | M | — |
+| Vue 3D / 2D | V | L3 |
+| Pause | Échap ou P | Menu |
+| Lancer / finir la partie (hôte) | Entrée / F10 | A / — |
+| Menus : choisir, valider, retour | flèches, Entrée, Échap | croix ou stick, A, B |
+| Carte : recentrer, effacer, zoom | C, Suppr, PgHaut/PgBas | X, Y, RB/LB |
 
 ## Architecture
 
@@ -151,7 +164,8 @@ montrer le monde change. La touche **V** (ou Options) rebascule sur la vue de de
       client/render/   ShipRenderer (vaisseaux dessinés en Java 2D), CreatureRenderer, SpaceBackground (parallaxe)
       client/render3d/ Camera3D, Mesh, Shapes3D, Models3D, MeshPainter, Scene3D (moteur 3D en Java pur)
       client/audio/    Sound (mixage temps réel), SfxSynth (effets synthétisés), MusicSynth (musique générée), Sfx
-      client/input/    Gamepad (manette XInput via java.lang.foreign)
+      client/input/    Gamepad (manette XInput via java.lang.foreign), PadButton, MenuNavigator (menus à la
+                       manette et au clavier), VirtualKeyboard (saisie de texte à la manette)
       client/hud/      Radar (radar rond), WorldMap (carte Tab), Waypoint, Hotbar (inventaire)
       client/ui/       écrans du menu (MenuScreen, GarageScreen, MissionsScreen, OptionsScreen, ProfileScreen,
                        HelpScreen, MultiplayerScreen) et style commun (UiKit, Screen, ShipPreview)
@@ -176,6 +190,6 @@ montrer le monde change. La touche **V** (ou Options) rebascule sur la vue de de
     javac -encoding UTF-8 -d out $(find src -name "*.java")
     java -cp out com.spacegame.SelfTest
 
-63 vérifications : son (musiques, effets), manette (appel natif), mode de commande, rendu 3D (caméra, modèles), monde continu, régions, téléportation sûre, combat entre joueurs, créatures (classes, combat,
+69 vérifications : touches réglables (clavier et manette), son (musiques, effets), manette (appel natif), mode de commande, rendu 3D (caméra, modèles), monde continu, régions, téléportation sûre, combat entre joueurs, créatures (classes, combat,
 primes, zones de raid, encodage réseau), soins, objets, conquête de territoire, profil / missions / jetons / cibles du jour,
 réseau (noms uniques, modèle de vaisseau, ping, cadence, paquets invalides, départ d'un joueur, fin et relance).

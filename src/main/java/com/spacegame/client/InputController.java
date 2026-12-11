@@ -9,15 +9,17 @@ import java.awt.event.FocusEvent;
 import java.awt.event.FocusListener;
 import java.awt.event.KeyAdapter;
 import java.awt.event.KeyEvent;
+import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.function.Consumer;
-import java.util.function.IntConsumer;
 
 /**
  * Traduit les touches du clavier en {@link PlayerInput}, selon les touches choisies par le joueur
- * ({@link KeyBindings}, écran Options). Les touches non liées à une action (Échap, Entrée, F10, PgHaut…) sont
- * transmises à {@code otherKeys} (menu pause, contrôle de la partie, debug).
+ * ({@link KeyBindings}, écran Options). Les actions « une pression » (objets, carte, pause, menus…) sont
+ * transmises à {@code commands}, qui choisit selon le contexte (vol, pause, carte).
  * <p>
  * Le {@code sink} est appelé uniquement quand l'état des commandes change.
  */
@@ -25,7 +27,8 @@ public final class InputController extends KeyAdapter implements FocusListener {
 
     private final KeyBindings bindings;
     private final Consumer<PlayerInput> sink;
-    private final IntConsumer otherKeys;
+    private final Consumer<List<Action>> commands;
+    private final Set<Integer> down = new HashSet<>();
     private final Set<Action> active = EnumSet.noneOf(Action.class);
     private boolean enabled = true;
     private PlayerInput lastPublished = PlayerInput.NONE;
@@ -35,12 +38,12 @@ public final class InputController extends KeyAdapter implements FocusListener {
     /**
      * @param bindings  touches du joueur
      * @param sink      reçoit les commandes à chaque changement
-     * @param otherKeys reçoit le code des autres touches pressées (peut être {@code null})
+     * @param commands  reçoit les actions « une pression » d'une touche (peut être {@code null})
      */
-    public InputController(KeyBindings bindings, Consumer<PlayerInput> sink, IntConsumer otherKeys) {
+    public InputController(KeyBindings bindings, Consumer<PlayerInput> sink, Consumer<List<Action>> commands) {
         this.bindings = bindings;
         this.sink = sink;
-        this.otherKeys = otherKeys;
+        this.commands = commands;
     }
 
     /** Branche le contrôleur sur un composant (le composant doit être focusable). */
@@ -80,28 +83,34 @@ public final class InputController extends KeyAdapter implements FocusListener {
 
     @Override
     public void keyPressed(KeyEvent e) {
-        Action action = bindings.actionFor(e.getKeyCode());
-        if (action == null) {
-            if (otherKeys != null) {
-                otherKeys.accept(e.getKeyCode());
+        boolean repeat = !down.add(e.getKeyCode());
+        List<Action> oneShot = new ArrayList<>();
+        for (Action action : bindings.actionsFor(e.getKeyCode())) {
+            if (action.held) {
+                synchronized (this) {
+                    if (enabled) {
+                        active.add(action);
+                        publishIfChanged();
+                    }
+                }
+            } else if (commands != null && (!repeat || action.group == Action.Group.MENU)) {
+                oneShot.add(action); // la répétition automatique ne sert qu'à naviguer
             }
-            return;
         }
-        synchronized (this) {
-            if (enabled) {
-                active.add(action);
-                publishIfChanged();
-            }
+        if (!oneShot.isEmpty()) {
+            commands.accept(oneShot);
         }
     }
 
     @Override
     public void keyReleased(KeyEvent e) {
-        Action action = bindings.actionFor(e.getKeyCode());
-        if (action != null) {
-            synchronized (this) {
-                active.remove(action);
-                publishIfChanged();
+        down.remove(e.getKeyCode());
+        for (Action action : bindings.actionsFor(e.getKeyCode())) {
+            if (action.held) {
+                synchronized (this) {
+                    active.remove(action);
+                    publishIfChanged();
+                }
             }
         }
     }
@@ -115,6 +124,7 @@ public final class InputController extends KeyAdapter implements FocusListener {
     @Override
     public synchronized void focusLost(FocusEvent e) {
         active.clear();
+        down.clear();
         publishIfChanged();
     }
 

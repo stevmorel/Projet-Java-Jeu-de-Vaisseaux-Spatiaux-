@@ -14,14 +14,10 @@ import java.awt.FontMetrics;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.RadialGradientPaint;
-import java.awt.event.ActionEvent;
-import java.awt.event.KeyEvent;
 import java.awt.geom.Ellipse2D;
 import java.awt.geom.Point2D;
 import java.awt.geom.RoundRectangle2D;
 import java.util.Random;
-import javax.swing.KeyStroke;
-import javax.swing.AbstractAction;
 
 /**
  * Base des écrans du menu : fond spatial animé (étoiles en parallaxe et nébuleuses), barre du haut avec bouton
@@ -61,14 +57,8 @@ public abstract class Screen extends JPanel {
             UiKit.NeonButton back = UiKit.button("← Retour", false);
             back.setPreferredSize(new java.awt.Dimension(130, 38));
             back.addActionListener(e -> app.showMenu());
+            back.putClientProperty(com.spacegame.client.input.MenuNavigator.BACK, Boolean.TRUE);
             left.add(back);
-            getInputMap(WHEN_IN_FOCUSED_WINDOW).put(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), "back");
-            getActionMap().put("back", new AbstractAction() {
-                @Override
-                public void actionPerformed(ActionEvent e) {
-                    app.showMenu();
-                }
-            });
         }
         header.add(left, BorderLayout.WEST);
         if (title != null) {

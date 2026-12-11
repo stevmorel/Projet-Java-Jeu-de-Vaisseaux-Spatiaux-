@@ -30,6 +30,13 @@ public final class Gamepad {
     public static final int B = 0x2000;
     public static final int X = 0x4000;
     public static final int Y = 0x8000;
+    // Bits « virtuels » ajoutés par cette classe : gâchettes et directions des sticks vues comme des boutons
+    public static final int LT_BIT = 0x10000;
+    public static final int RT_BIT = 0x20000;
+    public static final int LS_UP = 0x40000;
+    public static final int LS_DOWN = 0x80000;
+    public static final int LS_LEFT = 0x100000;
+    public static final int LS_RIGHT = 0x200000;
 
     private static final int ERROR_SUCCESS = 0;
     /** Zone morte des sticks (valeurs XInput recommandées). */
@@ -185,6 +192,24 @@ public final class Gamepad {
             leftY = -l[1]; // XInput : haut = positif ; écran : haut = négatif
             rightX = r[0];
             rightY = -r[1];
+            if (leftTrigger > 0.45) {
+                buttons |= LT_BIT;
+            }
+            if (rightTrigger > 0.45) {
+                buttons |= RT_BIT;
+            }
+            if (leftY < -0.55) {
+                buttons |= LS_UP;
+            }
+            if (leftY > 0.55) {
+                buttons |= LS_DOWN;
+            }
+            if (leftX < -0.55) {
+                buttons |= LS_LEFT;
+            }
+            if (leftX > 0.55) {
+                buttons |= LS_RIGHT;
+            }
             return true;
         } catch (Throwable t) {
             return false;
@@ -233,6 +258,15 @@ public final class Gamepad {
         } catch (Throwable t) {
             rumbleTime = 0;
         }
+    }
+
+    /** Pour les tests : impose un état (boutons et stick gauche) comme si la manette l'avait envoyé. */
+    public synchronized void simulate(int newButtons, double lx, double ly) {
+        previousButtons = buttons;
+        buttons = newButtons;
+        leftX = lx;
+        leftY = ly;
+        activity = true;
     }
 
     public synchronized boolean held(int button) {

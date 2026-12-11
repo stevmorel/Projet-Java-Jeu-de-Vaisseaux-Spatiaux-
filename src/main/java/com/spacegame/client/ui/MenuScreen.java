@@ -50,6 +50,7 @@ public final class MenuScreen extends Screen {
         left.add(Box.createVerticalStrut(34));
 
         UiKit.NeonButton solo = UiKit.button("Jouer en solo", true);
+        solo.putClientProperty(com.spacegame.client.input.MenuNavigator.DEFAULT, Boolean.TRUE);
         solo.addActionListener(e -> app.startSolo());
         UiKit.NeonButton multi = UiKit.button("Multijoueur", true);
         multi.addActionListener(e -> app.showMultiplayer());

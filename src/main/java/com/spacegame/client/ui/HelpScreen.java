@@ -49,24 +49,21 @@ public final class HelpScreen extends Screen {
     public void onShow() {
         KeyBindings k = app.profile().bindings();
         StringBuilder keys = new StringBuilder();
+        keys.append("<tr><td></td><td style='color:#59D8FF'><b>Clavier</b></td><td style='color:#59D8FF'><b>Manette</b></td></tr>");
         for (Action a : Action.values()) {
-            keys.append("<tr><td style='color:#96A5C8;padding-right:20px'>").append(a.label).append("</td><td><b>")
-                    .append(escape(k.describe(a))).append("</b></td></tr>");
+            String key = a.padOnly() ? "" : k.describe(a);
+            String pad = k.describePad(a);
+            keys.append("<tr><td style='color:#96A5C8;padding-right:20px'>").append(a.label).append("</td><td style='padding-right:20px'><b>")
+                    .append(escape(key)).append("</b></td><td><b>").append(escape(pad)).append("</b></td></tr>");
         }
         text.setText("<html><body style='width:800px'>"
                 + h("Commandes") + "<table>" + keys
-                + "<tr><td style='color:#96A5C8'>Pause / menu</td><td><b>Échap</b></td></tr>"
-                + "<tr><td style='color:#96A5C8'>Carte du monde</td><td><b>Tab</b></td></tr>"
-                + "<tr><td style='color:#96A5C8'>Radar</td><td><b>M</b></td></tr>"
-                + "<tr><td style='color:#96A5C8'>Vue 3D / vue de dessus 2D</td><td><b>V</b></td></tr>"
-                + "<tr><td style='color:#96A5C8'>Clavier + souris</td><td>le vaisseau vise la souris · <b>clic gauche</b> tir · "
-                + "<b>clic droit</b> avancer · <b>molette</b> téléportation · <b>clic molette</b> conquête</td></tr>"
-                + "<tr><td style='color:#96A5C8'>Manette (Xbox ou compatible)</td><td><b>stick gauche</b> diriger · <b>RT</b>/<b>A</b> avancer · "
-                + "<b>LT</b> freiner · <b>RB</b>/<b>X</b> tir · <b>B</b> téléportation · <b>croix</b> objets 1-4 · <b>LB</b> objet 5 · "
-                + "<b>Y</b> objet 6 · <b>R3</b> conquête · <b>L3</b> vue 3D · <b>View</b> carte · <b>Menu</b> pause (vibrations comprises)</td></tr>"
-                + "<tr><td style='color:#96A5C8'>Objets de l'inventaire</td><td><b>1 à 6</b></td></tr>"
-                + "<tr><td style='color:#96A5C8'>Conquérir le secteur</td><td><b>B</b></td></tr></table>"
-                + "<p style='color:#96A5C8'>Les touches se changent dans Options.</p>"
+                + "<tr><td style='color:#96A5C8'>Clavier + souris</td><td colspan='2'>le vaisseau vise la souris · <b>clic gauche</b> tir · "
+                + "<b>clic droit</b> avancer · <b>molette</b> téléportation · <b>clic molette</b> conquête</td></tr></table>"
+                + "<p style='color:#96A5C8'>Aucune touche n'est fixe : chaque action se change dans <b>Options</b>, au clavier "
+                + "comme à la manette. La manette dirige aussi tous les menus (croix ou stick gauche pour choisir, A pour "
+                + "valider, B pour revenir, stick droit pour faire défiler) ; un clavier virtuel s'ouvre pour écrire "
+                + "un pseudo ou une adresse. En jeu, elle vibre quand ton vaisseau est touché.</p>"
                 + h("Le monde")
                 + "<p>L'espace est continu : il n'y a pas de bords, tu avances librement d'une région à l'autre. "
                 + "Chaque région a une <b>difficulté de 1 à 10</b> (rochers plus nombreux, plus rapides, plus gros, "

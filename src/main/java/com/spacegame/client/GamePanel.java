@@ -4,6 +4,7 @@ import com.spacegame.client.audio.Sfx;
 import com.spacegame.client.audio.Sound;
 import com.spacegame.client.hud.Hotbar;
 import com.spacegame.client.input.Gamepad;
+import com.spacegame.client.input.PadButton;
 import com.spacegame.client.profile.ControlMode;
 import com.spacegame.client.hud.Radar;
 import com.spacegame.client.hud.Waypoint;
@@ -54,7 +55,6 @@ import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.Toolkit;
 import java.awt.event.ActionEvent;
-import java.awt.event.KeyEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.event.MouseWheelEvent;
@@ -152,6 +152,8 @@ public final class GamePanel extends JPanel {
     private boolean mouseFire;
     private boolean mouseThrust;
     private double mouseTeleport;
+    /** Bouton choisi dans le menu pause (0 reprendre, 1 quitter). */
+    private int pauseSelection;
 
     // Son et effets visuels
     private Set<Integer> knownProjectiles = new HashSet<>();
@@ -266,7 +268,7 @@ public final class GamePanel extends JPanel {
         if (profile != null) {
             session.declareTerritories(profile.territoryList());
         }
-        input = new InputController(bindings, session::setInput, this::onOtherKey);
+        input = new InputController(bindings, session::setInput, this::onCommands);
         input.attach(this);
 
         timer = new Timer(FRAME_MS, this::onFrame);
@@ -303,77 +305,119 @@ public final class GamePanel extends JPanel {
     // Clavier hors pilotage
     // ------------------------------------------------------------------------------------------
 
-    private void onOtherKey(int keyCode) {
-        switch (keyCode) {
-            case KeyEvent.VK_ESCAPE -> {
-                if (worldMap.isOpen() && !paused) {
-                    toggleMap();
-                } else if (ranking != null) {
-                    ranking = null;
-                } else {
-                    setPausedState(!paused);
+    /**
+     * Action « une pression » venant du clavier ou de la manette. Le contexte décide : menu pause, classement,
+     * carte, salle d'attente ou vol.
+     */
+    /**
+     * Une touche ou un bouton peut servir à plusieurs actions (Échap = pause et retour, A = valider et lancer) :
+     * seule la première action utile dans la situation du moment est exécutée.
+     */
+    private void onCommands(List<Action> actions) {
+        for (Action a : actions) {
+            if (onCommand(a)) {
+                return;
+            }
+        }
+    }
+
+    /** @return vrai si l'action a servi dans la situation actuelle */
+    private boolean onCommand(Action a) {
+        if (paused) {
+            switch (a) {
+                case MENU_UP, MENU_DOWN -> {
+                    pauseSelection = 1 - pauseSelection;
+                    Sound.play(Sfx.UI_HOVER, 0.4, 0);
+                }
+                case CONFIRM -> {
+                    Sound.play(Sfx.UI_CLICK, 0.6, 0);
+                    if (pauseSelection == 0) {
+                        setPausedState(false);
+                    } else {
+                        requestExit();
+                    }
+                }
+                case CANCEL, PAUSE -> setPausedState(false);
+                default -> {
+                    return false;
                 }
             }
-            case KeyEvent.VK_ENTER -> {
-                if (paused) {
-                    requestExit();
-                } else if (ranking != null) {
-                    ranking = null;
-                } else if (session.isOnline() && current == null && session.canControlMatch()) {
-                    session.startMatch();
+            return true;
+        }
+        if (ranking != null) {
+            if (a == Action.CONFIRM || a == Action.CANCEL || a == Action.PAUSE) {
+                ranking = null;
+                return true;
+            }
+            return false;
+        }
+        if (worldMap.isOpen()) {
+            switch (a) {
+                case CANCEL, MAP, PAUSE -> toggleMap();
+                case CONFIRM -> worldMap.confirmAtCenter();
+                case MAP_RECENTER -> worldMap.recenter();
+                case MAP_CLEAR -> setWaypoint(null);
+                case ZOOM_IN -> worldMap.zoomBy(1.25);
+                case ZOOM_OUT -> worldMap.zoomBy(0.8);
+                case MENU_UP -> worldMap.pan(0, -90);
+                case MENU_DOWN -> worldMap.pan(0, 90);
+                case MENU_LEFT -> worldMap.pan(-90, 0);
+                case MENU_RIGHT -> worldMap.pan(90, 0);
+                default -> {
+                    return false;
                 }
             }
-            case KeyEvent.VK_F10 -> {
-                if (session.canControlMatch() && current != null) {
-                    session.endMatch();
+            return true;
+        }
+        int item = a.itemIndex();
+        if (item >= 0) {
+            useItem(ItemType.of(item));
+            return true;
+        }
+        switch (a) {
+            case PAUSE -> {
+                pauseSelection = 0;
+                setPausedState(true);
+            }
+            case START_MATCH, CONFIRM -> {
+                if (!(session.isOnline() && current == null && session.canControlMatch())) {
+                    return false;
                 }
+                session.startMatch();
             }
-            case KeyEvent.VK_1, KeyEvent.VK_2, KeyEvent.VK_3, KeyEvent.VK_4, KeyEvent.VK_5, KeyEvent.VK_6,
-                 KeyEvent.VK_NUMPAD1, KeyEvent.VK_NUMPAD2, KeyEvent.VK_NUMPAD3, KeyEvent.VK_NUMPAD4,
-                 KeyEvent.VK_NUMPAD5, KeyEvent.VK_NUMPAD6 -> {
-                int slot = keyCode >= KeyEvent.VK_NUMPAD0 ? keyCode - KeyEvent.VK_NUMPAD0 : keyCode - KeyEvent.VK_0;
-                useItem(ItemType.of(slot - 1));
-            }
-            case KeyEvent.VK_B -> requestCapture();
-            case KeyEvent.VK_TAB -> {
-                if (!paused && current != null) {
-                    toggleMap();
+            case END_MATCH -> {
+                if (!(session.canControlMatch() && current != null)) {
+                    return false;
                 }
+                session.endMatch();
             }
-            case KeyEvent.VK_C -> {
-                if (worldMap.isOpen()) {
-                    worldMap.recenter();
+            case CONQUER -> requestCapture();
+            case MAP -> {
+                if (current == null) {
+                    return false;
                 }
+                toggleMap();
             }
-            case KeyEvent.VK_V -> {
+            case VIEW_3D -> {
                 render3d = !render3d;
                 if (profile != null) {
                     profile.setRender3d(render3d);
                 }
                 toast(render3d ? "Vue 3D" : "Vue de dessus 2D");
             }
-            case KeyEvent.VK_M -> {
+            case RADAR -> {
                 showMinimap = !showMinimap;
                 if (profile != null) {
                     profile.setShowMinimap(showMinimap);
                 }
             }
-            case KeyEvent.VK_PAGE_UP, KeyEvent.VK_ADD -> {
-                if (worldMap.isOpen()) {
-                    worldMap.zoomBy(1.25);
-                } else {
-                    session.adjustLevel(+1);
-                }
+            case LEVEL_UP -> session.adjustLevel(+1);
+            case LEVEL_DOWN -> session.adjustLevel(-1);
+            default -> {
+                return false;
             }
-            case KeyEvent.VK_PAGE_DOWN, KeyEvent.VK_SUBTRACT -> {
-                if (worldMap.isOpen()) {
-                    worldMap.zoomBy(0.8);
-                } else {
-                    session.adjustLevel(-1);
-                }
-            }
-            default -> { }
         }
+        return true;
     }
 
     private void setPausedState(boolean value) {
@@ -456,6 +500,19 @@ public final class GamePanel extends JPanel {
     /** Commandes de la souris ou de la manette pour cette image. */
     private void updateControls(double dt) {
         pad.poll(dt);
+        String[] labels = new String[6];
+        for (int i = 0; i < 6; i++) {
+            Action a = Action.values()[Action.ITEM_1.ordinal() + i];
+            labels[i] = controlMode == ControlMode.GAMEPAD ? bindings.describePad(a)
+                    : KeyBindings.keyName(bindings.get(a, KeyBindings.PRIMARY));
+        }
+        hotbar.setKeyLabels(labels);
+        worldMap.setPadMode(controlMode == ControlMode.GAMEPAD);
+        if (controlMode == ControlMode.GAMEPAD && worldMap.isOpen()) {
+            worldMap.setPadHint("Stick gauche / croix : déplacer   " + padPart(Action.CONFIRM, "point de passage")
+                    + padPart(Action.MAP_CLEAR, "l'effacer") + padPart(Action.ZOOM_IN, "zoom +") + padPart(Action.ZOOM_OUT, "zoom −")
+                    + padPart(Action.MAP_RECENTER, "recentrer") + padPart(Action.CANCEL, "fermer"));
+        }
         if (pad.hadActivity() && controlMode != ControlMode.GAMEPAD) {
             setControlMode(ControlMode.GAMEPAD);
             toast("Manette détectée : pilotage à la manette");
@@ -473,12 +530,18 @@ public final class GamePanel extends JPanel {
                 ext = steer(me, aim, target, mouseThrust, false, mouseFire, mouseTeleport > 0);
             }
         } else if (controlMode == ControlMode.GAMEPAD) {
-            handlePadButtons();
+            setCursor(Cursor.getDefaultCursor());
+            handlePadButtons(dt);
             if (flying) {
-                boolean aim = Math.hypot(pad.leftX(), pad.leftY()) > 0.35;
-                double target = Math.atan2(pad.leftY(), pad.leftX());
-                ext = steer(me, aim, target, pad.rightTrigger() > 0.25 || pad.held(Gamepad.A),
-                        pad.leftTrigger() > 0.25, pad.held(Gamepad.RB) || pad.held(Gamepad.X), pad.held(Gamepad.B));
+                PadButton aimStick = bindings.pad(Action.AIM);
+                double ax = aimStick == PadButton.RIGHT_STICK ? pad.rightX() : aimStick == PadButton.LEFT_STICK ? pad.leftX() : 0;
+                double ay = aimStick == PadButton.RIGHT_STICK ? pad.rightY() : aimStick == PadButton.LEFT_STICK ? pad.leftY() : 0;
+                boolean aim = Math.hypot(ax, ay) > 0.35;
+                PlayerInput fromButtons = steer(me, aim, Math.atan2(ay, ax), padHeld(Action.THRUST),
+                        padHeld(Action.BRAKE), padHeld(Action.FIRE), padHeld(Action.TELEPORT));
+                ext = new PlayerInput(fromButtons.rotateLeft() || padHeld(Action.ROTATE_LEFT),
+                        fromButtons.rotateRight() || padHeld(Action.ROTATE_RIGHT), fromButtons.thrust(),
+                        fromButtons.brake(), fromButtons.fire(), fromButtons.teleport());
             }
         }
         if (!flying) {
@@ -502,43 +565,37 @@ public final class GamePanel extends JPanel {
         return new PlayerInput(left, right, thrust, brake, fire, teleport);
     }
 
-    /** Boutons « une pression » de la manette : objets, carte, pause, conquête, vue. */
-    private void handlePadButtons() {
-        if (pad.pressed(Gamepad.START)) {
-            onOtherKey(KeyEvent.VK_ESCAPE);
+    private boolean padHeld(Action a) {
+        PadButton b = bindings.pad(a);
+        return b.mask != 0 && pad.held(b.mask);
+    }
+
+    /**
+     * Boutons « une pression » de la manette, selon les réglages : objets, carte, pause, conquête, vue, menus.
+     * Le stick gauche navigue aussi dans le menu pause et déplace la carte.
+     */
+    private void handlePadButtons(double dt) {
+        for (PadButton b : PadButton.values()) {
+            if (b.mask == 0 || b.stick || !pad.pressed(b.mask)) {
+                continue;
+            }
+            List<Action> actions = new ArrayList<>();
+            for (Action a : Action.values()) {
+                if (!a.held && bindings.pad(a) == b) {
+                    actions.add(a);
+                }
+            }
+            onCommands(actions);
         }
         if (paused) {
-            if (pad.pressed(Gamepad.A)) {
-                setPausedState(false);
-            } else if (pad.pressed(Gamepad.BACK)) {
-                requestExit();
+            if ((pad.pressed(Gamepad.LS_UP) || pad.pressed(Gamepad.LS_DOWN))) {
+                onCommand(Action.MENU_DOWN);
             }
-            return;
-        }
-        if (ranking != null && pad.pressed(Gamepad.A)) {
-            ranking = null;
-        }
-        if (pad.pressed(Gamepad.BACK) && current != null) {
-            toggleMap();
-        }
-        if (worldMap.isOpen()) {
-            if (pad.pressed(Gamepad.B)) {
-                toggleMap();
+        } else if (worldMap.isOpen()) {
+            worldMap.pan(pad.leftX() * dt * 900, pad.leftY() * dt * 900);
+            if (pad.rightY() != 0) {
+                worldMap.zoomBy(Math.pow(1.6, -pad.rightY() * dt * 3));
             }
-            return;
-        }
-        int[] itemButtons = {Gamepad.DPAD_UP, Gamepad.DPAD_RIGHT, Gamepad.DPAD_DOWN, Gamepad.DPAD_LEFT, Gamepad.LB,
-                Gamepad.Y};
-        for (int i = 0; i < itemButtons.length; i++) {
-            if (pad.pressed(itemButtons[i])) {
-                useItem(ItemType.of(i));
-            }
-        }
-        if (pad.pressed(Gamepad.RIGHT_THUMB)) {
-            requestCapture();
-        }
-        if (pad.pressed(Gamepad.LEFT_THUMB)) {
-            onOtherKey(KeyEvent.VK_V);
         }
     }
 
@@ -1444,22 +1501,42 @@ public final class GamePanel extends JPanel {
         }
 
         // Aide des touches en bas
-        String help = controlMode == ControlMode.GAMEPAD
-                ? "Manette :  stick gauche : diriger   RT / A : avancer   LT : freiner   RB / X : tir   B : téléport.   "
-                + "Croix + LB + Y : objets   R3 : conquérir   L3 : vue 2D/3D   View : carte   Menu : pause"
-                : controlMode == ControlMode.KEYBOARD_MOUSE
-                ? "Souris : viser   clic gauche : tir   clic droit : avancer   molette : téléport.   clic molette : conquérir"
-                + "   |   " + bindings.describe(Action.THRUST) + " : avancer   1-6 : objets   Tab : carte   Échap : pause"
-                : bindings.describe(Action.ROTATE_LEFT) + " " + bindings.describe(Action.ROTATE_RIGHT)
-                + " : tourner   " + bindings.describe(Action.THRUST) + " : avancer   "
-                + bindings.describe(Action.BRAKE) + " : freiner   " + bindings.describe(Action.FIRE) + " : tir   "
-                + bindings.describe(Action.TELEPORT) + " : téléport.   1-6 : objets   B : conquérir   Tab : carte   M : radar   V : vue 2D/3D"
-                + "   Échap : pause"
-                + (session.canControlMatch() ? "   F10 : fin de partie" : "");
+        String help = helpLine();
         g.setFont(SMALL_FONT);
         fm = g.getFontMetrics();
         g.setColor(new Color(150, 160, 190, 200));
         g.drawString(help, (getWidth() - fm.stringWidth(help)) / 2, getHeight() - 10);
+    }
+
+    /** Aide des commandes en bas de l'écran, avec les vraies touches (clavier) ou les vrais boutons (manette). */
+    private String helpLine() {
+        if (controlMode == ControlMode.GAMEPAD) {
+            String aim = bindings.pad(Action.AIM) == PadButton.NONE ? "" : bindings.describePad(Action.AIM) + " : diriger   ";
+            return "Manette :  " + aim + padPart(Action.THRUST, "avancer") + padPart(Action.BRAKE, "freiner")
+                    + padPart(Action.FIRE, "tir") + padPart(Action.TELEPORT, "téléport.") + padPart(Action.CONQUER, "conquérir")
+                    + padPart(Action.MAP, "carte") + padPart(Action.VIEW_3D, "vue 3D") + padPart(Action.PAUSE, "pause")
+                    + (session.canControlMatch() ? padPart(Action.END_MATCH, "fin de partie") : "");
+        }
+        String common = keyPart(Action.CONQUER, "conquérir") + keyPart(Action.MAP, "carte")
+                + keyPart(Action.RADAR, "radar") + keyPart(Action.VIEW_3D, "vue 2D/3D") + keyPart(Action.PAUSE, "pause")
+                + (session.canControlMatch() ? keyPart(Action.END_MATCH, "fin de partie") : "");
+        if (controlMode == ControlMode.KEYBOARD_MOUSE) {
+            return "Souris : viser   clic gauche : tir   clic droit : avancer   molette : téléport.   |   "
+                    + keyPart(Action.THRUST, "avancer") + common;
+        }
+        return bindings.describe(Action.ROTATE_LEFT) + " " + bindings.describe(Action.ROTATE_RIGHT) + " : tourner   "
+                + keyPart(Action.THRUST, "avancer") + keyPart(Action.BRAKE, "freiner") + keyPart(Action.FIRE, "tir")
+                + keyPart(Action.TELEPORT, "téléport.") + common;
+    }
+
+    private String keyPart(Action a, String what) {
+        String k = bindings.describe(a);
+        return "—".equals(k) ? "" : k + " : " + what + "   ";
+    }
+
+    private String padPart(Action a, String what) {
+        PadButton b = bindings.pad(a);
+        return b == PadButton.NONE ? "" : b.label + " : " + what + "   ";
     }
 
     /** Jauge de conquête en haut de l'écran (conquête du joueur local). */
@@ -1681,8 +1758,14 @@ public final class GamePanel extends JPanel {
         }
         resumeButton.setBounds(x + 40, y + 96, w - 80, 40);
         quitButton.setBounds(x + 40, y + 148, w - 80, 40);
-        button(g, resumeButton, "Reprendre  (Échap)", true);
-        button(g, quitButton, session.isOnline() ? "Quitter la partie  (Entrée)" : "Menu principal  (Entrée)", false);
+        button(g, resumeButton, "Reprendre", pauseSelection == 0);
+        button(g, quitButton, session.isOnline() ? "Quitter la partie" : "Menu principal", pauseSelection == 1);
+        String hint = controlMode == ControlMode.GAMEPAD
+                ? bindings.describePad(Action.MENU_UP) + " " + bindings.describePad(Action.MENU_DOWN) + " : choisir   "
+                + bindings.describePad(Action.CONFIRM) + " : valider   " + bindings.describePad(Action.CANCEL) + " : reprendre"
+                : bindings.describe(Action.MENU_UP) + " " + bindings.describe(Action.MENU_DOWN) + " : choisir   "
+                + bindings.describe(Action.CONFIRM) + " : valider   " + bindings.describe(Action.CANCEL) + " : reprendre";
+        drawCentered(g, hint, SMALL_FONT, MUTED, y + h - 10);
     }
 
     private void drawRanking(Graphics2D g) {

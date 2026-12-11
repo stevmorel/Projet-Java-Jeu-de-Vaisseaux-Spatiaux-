@@ -27,6 +27,15 @@ public final class Hotbar {
     private static final Font COUNT = new Font(Font.SANS_SERIF, Font.BOLD, 13);
 
     private final double[] cooldowns = new double[ItemType.values().length];
+    /** Touche ou bouton affiché sur chaque case (selon le mode de commande). */
+    private final String[] keyLabels = {"1", "2", "3", "4", "5", "6"};
+
+    /** Libellés des touches des cases 1 à 6. */
+    public void setKeyLabels(String[] labels) {
+        for (int i = 0; i < keyLabels.length && i < labels.length; i++) {
+            keyLabels[i] = labels[i];
+        }
+    }
 
     /** Le serveur a confirmé l'activation : démarre l'affichage de la recharge. */
     public void onUsed(ItemType item) {
@@ -90,7 +99,11 @@ public final class Hotbar {
 
             g.setFont(KEY);
             g.setColor(new Color(200, 210, 235));
-            g.drawString(String.valueOf(item.slot()), sx + 5, y + 13);
+            String key = keyLabels[Math.min(keyLabels.length - 1, item.slot() - 1)];
+            if (key.length() > 7) {
+                key = key.substring(0, 7);
+            }
+            g.drawString(key, sx + 5, y + 13);
             if (owned) {
                 String n = item.skill ? "∞" : "x" + count;
                 g.setFont(COUNT);

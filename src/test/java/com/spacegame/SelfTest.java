@@ -57,6 +57,7 @@ public final class SelfTest {
         supportTests();
         render3dTests();
         audioAndControlTests();
+        bindingTests();
         profileTests();
         networkTests();
         System.out.println();
@@ -376,6 +377,8 @@ public final class SelfTest {
             PlayerProfile p = PlayerProfile.load();
             p.setControlMode(com.spacegame.client.profile.ControlMode.GAMEPAD);
             p.setVolumes(10, 20, 130);
+            p.bindings().setPad(Action.FIRE, com.spacegame.client.input.PadButton.A);
+            p.bindings().setPad(Action.AIM, com.spacegame.client.input.PadButton.RIGHT_STICK);
             p.save();
             PlayerProfile back = PlayerProfile.load();
             if (previous == null) {
@@ -386,10 +389,57 @@ public final class SelfTest {
             int[] v = back.volumes();
             check(back.controlMode() == com.spacegame.client.profile.ControlMode.GAMEPAD && v[0] == 10 && v[1] == 20
                     && v[2] == 100, "Profil : mode de commande et volumes enregistrés");
+            check(back.bindings().pad(Action.FIRE) == com.spacegame.client.input.PadButton.A
+                            && back.bindings().pad(Action.START_MATCH) == com.spacegame.client.input.PadButton.NONE
+                            && back.bindings().pad(Action.CONFIRM) == com.spacegame.client.input.PadButton.A
+                            && back.bindings().pad(Action.AIM) == com.spacegame.client.input.PadButton.RIGHT_STICK,
+                    "Manette : boutons réglés sauvegardés (A pris au tir libéré en jeu, gardé dans les menus)");
             java.nio.file.Files.deleteIfExists(tmp);
         } catch (java.io.IOException e) {
             check(false, "Profil : mode de commande et volumes enregistrés (" + e.getMessage() + ")");
         }
+    }
+
+    /** Touches entièrement réglables et routage des actions (clavier et manette). */
+    private static void bindingTests() {
+        KeyBindings b = new KeyBindings();
+        boolean allBound = true;
+        for (Action a : Action.values()) {
+            boolean any = b.pad(a) != com.spacegame.client.input.PadButton.NONE
+                    || b.get(a, KeyBindings.PRIMARY) != 0;
+            allBound &= any;
+        }
+        check(allBound && Action.values().length >= 30, "Touches : " + Action.values().length + " actions, toutes réglables et assignées par défaut");
+        b.set(Action.FIRE, KeyBindings.PRIMARY, KeyEvent.VK_ENTER);
+        check(b.actionFor(KeyEvent.VK_ENTER, Action.Group.FLIGHT) == Action.FIRE
+                        && b.actionFor(KeyEvent.VK_ENTER, Action.Group.MENU) == Action.CONFIRM,
+                "Touches : une touche réassignée quitte l'ancienne action du jeu mais reste valable dans les menus");
+        boolean stickRefused = !b.setPad(Action.FIRE, com.spacegame.client.input.PadButton.LEFT_STICK);
+        b.setPad(Action.THRUST, com.spacegame.client.input.PadButton.X);
+        check(stickRefused && b.pad(Action.THRUST) == com.spacegame.client.input.PadButton.X
+                        && b.pad(Action.MAP_RECENTER) == com.spacegame.client.input.PadButton.X,
+                "Manette : bouton unique par groupe, sticks réservés à la direction");
+
+        KeyBindings d = new KeyBindings();
+        java.util.List<java.util.List<Action>> got = new java.util.ArrayList<>();
+        PlayerInput[] last = {PlayerInput.NONE};
+        com.spacegame.client.InputController ic = new com.spacegame.client.InputController(d, in -> last[0] = in, got::add);
+        javax.swing.JPanel dummy = new javax.swing.JPanel();
+        ic.keyPressed(new KeyEvent(dummy, KeyEvent.KEY_PRESSED, 0, 0, KeyEvent.VK_ESCAPE, KeyEvent.CHAR_UNDEFINED));
+        ic.keyReleased(new KeyEvent(dummy, KeyEvent.KEY_RELEASED, 0, 0, KeyEvent.VK_ESCAPE, KeyEvent.CHAR_UNDEFINED));
+        ic.keyPressed(new KeyEvent(dummy, KeyEvent.KEY_PRESSED, 0, 0, KeyEvent.VK_UP, KeyEvent.CHAR_UNDEFINED));
+        check(got.size() == 2 && got.get(0).equals(java.util.List.of(Action.PAUSE, Action.CANCEL))
+                        && got.get(1).equals(java.util.List.of(Action.MENU_UP)) && last[0].thrust(),
+                "Commandes : Échap envoie pause puis retour en un seul appui, ↑ fait avancer et navigue");
+
+        com.spacegame.client.input.Gamepad pad = com.spacegame.client.input.Gamepad.shared();
+        pad.simulate(0, 0, 0);
+        pad.simulate(com.spacegame.client.input.Gamepad.A | com.spacegame.client.input.Gamepad.LS_UP, 0, -1);
+        com.spacegame.client.input.PadButton first = com.spacegame.client.input.PadButton.firstPressed(pad);
+        check(first == com.spacegame.client.input.PadButton.A && pad.pressed(com.spacegame.client.input.Gamepad.LS_UP)
+                        && "A".equals(d.describePad(Action.CONFIRM)),
+                "Manette : appui détecté et noms des vrais boutons affichés (A, B, X, Y, LB, RT…)");
+        pad.simulate(0, 0, 0);
     }
 
     /** Moteur 3D : projection de la caméra et construction des modèles (sans fenêtre). */
@@ -561,7 +611,7 @@ public final class SelfTest {
         p.setName("Morel test!");
         p.save();
         PlayerProfile reloaded = PlayerProfile.load();
-        check(reloaded.bindings().actionFor(KeyEvent.VK_F) == Action.FIRE, "touches personnalisées sauvegardées");
+        check(reloaded.bindings().actionFor(KeyEvent.VK_F, Action.Group.FLIGHT) == Action.FIRE, "touches personnalisées sauvegardées");
         check(reloaded.name().equals("Morel_test_"), "pseudo nettoyé et sauvegardé");
         check(reloaded.isClaimed(m) && reloaded.tokens() == p.tokens(), "jetons et missions sauvegardés");
         check(reloaded.lifetime(m.stat()) >= m.target() || m.stat().isMaximum(), "statistiques sauvegardées");

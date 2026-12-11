@@ -182,6 +182,7 @@ public final class GarageScreen extends Screen {
             setMinimumSize(d);
             setMaximumSize(d);
             setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+            putClientProperty(com.spacegame.client.input.MenuNavigator.CLICK, (Runnable) () -> select(model.id()));
             addMouseListener(new MouseAdapter() {
                 @Override
                 public void mousePressed(MouseEvent e) {

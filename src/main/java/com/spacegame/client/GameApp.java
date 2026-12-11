@@ -1,6 +1,8 @@
 package com.spacegame.client;
 
 import com.spacegame.client.audio.Sound;
+import com.spacegame.client.input.MenuNavigator;
+import com.spacegame.client.profile.ControlMode;
 import com.spacegame.client.profile.PlayerProfile;
 import com.spacegame.client.ui.GarageScreen;
 import com.spacegame.client.ui.HelpScreen;
@@ -65,6 +67,12 @@ public final class GameApp implements NetworkSession.Callbacks {
         applyDisplaySettings();
         Sound.init();
         Sound.music(Sound.Music.MENU);
+        new MenuNavigator(window, profile::bindings, () -> gamePanel != null, () -> {
+            if (profile.controlMode() != ControlMode.GAMEPAD) {
+                profile.setControlMode(ControlMode.GAMEPAD);
+                profile.save();
+            }
+        }).start();
     }
 
     public PlayerProfile profile() {

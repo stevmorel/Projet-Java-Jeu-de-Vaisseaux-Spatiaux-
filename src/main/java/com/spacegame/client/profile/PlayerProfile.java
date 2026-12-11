@@ -115,6 +115,7 @@ public final class PlayerProfile {
         p.setProperty("selected", Integer.toString(selectedShip));
         for (Action a : Action.values()) {
             p.setProperty("keys." + a.name(), bindings.encode(a));
+            p.setProperty("pad." + a.name(), bindings.encodePad(a));
         }
         p.setProperty("fullscreen", Boolean.toString(fullscreen));
         p.setProperty("minimap", Boolean.toString(showMinimap));
@@ -164,6 +165,7 @@ public final class PlayerProfile {
         selectedShip = owned.contains(sel) ? sel : ShipCatalog.FAUCON;
         for (Action a : Action.values()) {
             bindings.decode(a, p.getProperty("keys." + a.name()));
+            bindings.decodePad(a, p.getProperty("pad." + a.name()));
         }
         fullscreen = Boolean.parseBoolean(p.getProperty("fullscreen", "false"));
         showMinimap = Boolean.parseBoolean(p.getProperty("minimap", "true"));

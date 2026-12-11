@@ -63,6 +63,9 @@ public final class WorldMap {
     private Point lastDrag;
     private boolean dragging;
     private Point hover;
+    /** Pilotage à la manette : une mire au centre de la carte remplace le pointeur. */
+    private boolean padMode;
+    private String padHint = "";
 
     // Géométrie de la dernière image (pour les clics)
     private final Rectangle mapArea = new Rectangle();
@@ -181,6 +184,32 @@ public final class WorldMap {
         centerY = wy - (e.getY() - mapCenterY()) / zoom;
     }
 
+    /** Mode manette (mire au centre) et texte d'aide des boutons. */
+    public void setPadMode(boolean value) {
+        padMode = value;
+    }
+
+    public void setPadHint(String hint) {
+        padHint = hint == null ? "" : hint;
+    }
+
+    /** Déplace la carte (pixels de l'écran). */
+    public void pan(double dx, double dy) {
+        centerX += dx / zoom;
+        centerY += dy / zoom;
+    }
+
+    /** Place le point de passage sous la mire (sur une cible si elle est assez proche). */
+    public void confirmAtCenter() {
+        Point p = new Point((int) Math.round(mapCenterX()), (int) Math.round(mapCenterY()));
+        PointOfInterest hit = targetAt(p, 26);
+        if (hit != null) {
+            onWaypoint.accept(new Waypoint(hit.x(), hit.y(), hit.name(), hit.id()));
+        } else {
+            onWaypoint.accept(new Waypoint(centerX, centerY, "Point personnalisé", 0));
+        }
+    }
+
     /** Zoom au clavier (+ / −). */
     public void zoomBy(double factor) {
         zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoom * factor));
@@ -209,7 +238,7 @@ public final class WorldMap {
         g.drawString("CARTE DE LA GALAXIE", 20, 36);
         g.setFont(SMALL);
         g.setColor(MUTED);
-        g.drawString("Molette : zoom   ·   Glisser : déplacer   ·   Clic : point de passage   ·   "
+        g.drawString(padMode ? padHint : "Molette : zoom   ·   Glisser : déplacer   ·   Clic : point de passage   ·   "
                 + "Clic droit : l'effacer   ·   C : recentrer   ·   Tab / Échap : fermer", 260, 34);
 
         Graphics2D mg = (Graphics2D) g.create();
@@ -232,6 +261,18 @@ public final class WorldMap {
                 mg.draw(new java.awt.geom.Line2D.Double(toScreenX(me.x), toScreenY(me.y), wx, wy));
             }
             Radar.drawWaypointIcon(mg, wx, wy, 11);
+        }
+        if (padMode) {
+            hover = new Point((int) Math.round(mapCenterX()), (int) Math.round(mapCenterY()));
+            double cx = mapCenterX();
+            double cy = mapCenterY();
+            mg.setColor(new Color(255, 255, 255, 200));
+            mg.setStroke(new BasicStroke(2f));
+            mg.draw(new java.awt.geom.Ellipse2D.Double(cx - 14, cy - 14, 28, 28));
+            mg.draw(new java.awt.geom.Line2D.Double(cx - 24, cy, cx - 8, cy));
+            mg.draw(new java.awt.geom.Line2D.Double(cx + 8, cy, cx + 24, cy));
+            mg.draw(new java.awt.geom.Line2D.Double(cx, cy - 24, cx, cy - 8));
+            mg.draw(new java.awt.geom.Line2D.Double(cx, cy + 8, cx, cy + 24));
         }
         drawTooltip(mg, isDone);
         mg.dispose();
@@ -604,8 +645,12 @@ public final class WorldMap {
     }
 
     private PointOfInterest targetAt(Point p) {
+        return targetAt(p, 14);
+    }
+
+    private PointOfInterest targetAt(Point p, double radius) {
         PointOfInterest best = null;
-        double bestD = 14;
+        double bestD = radius;
         for (PointOfInterest poi : visibleTargets) {
             double d = Math.hypot(toScreenX(poi.x()) - p.x, toScreenY(poi.y()) - p.y);
             if (d < bestD) {

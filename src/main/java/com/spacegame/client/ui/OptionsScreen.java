@@ -5,6 +5,7 @@ import com.spacegame.client.profile.Action;
 import com.spacegame.client.audio.Sfx;
 import com.spacegame.client.audio.Sound;
 import com.spacegame.client.input.Gamepad;
+import com.spacegame.client.input.PadButton;
 import com.spacegame.client.profile.ControlMode;
 import com.spacegame.client.profile.KeyBindings;
 import com.spacegame.client.profile.PlayerProfile;
@@ -49,6 +50,7 @@ public final class OptionsScreen extends Screen {
     private final JLabel message = UiKit.label(" ", UiKit.BODY_BOLD, UiKit.GREEN);
 
     private KeyEventDispatcher capture;
+    private javax.swing.Timer padCapture;
     private final Map<ControlMode, UiKit.NeonButton> modeButtons = new EnumMap<>(ControlMode.class);
     private final JLabel modeHelp = UiKit.label(" ", UiKit.SMALL, UiKit.MUTED);
     private ControlMode selectedMode = ControlMode.KEYBOARD;
@@ -83,42 +85,78 @@ public final class OptionsScreen extends Screen {
         keys.add(Box.createVerticalStrut(6));
         keys.add(modeHelp);
         keys.add(Box.createVerticalStrut(12));
-        keys.add(UiKit.label("Touches du clavier (toujours actives) : clique sur une touche puis appuie sur la nouvelle.",
+        keys.add(UiKit.label("Clique sur une case (ou valide-la à la manette), puis appuie sur la touche ou le bouton voulu.",
                 UiKit.SMALL, UiKit.MUTED));
-        keys.add(Box.createVerticalStrut(12));
+        keys.add(UiKit.label("Clic droit sur une case : la vider. Tout est modifiable, y compris la pause et les menus.",
+                UiKit.SMALL, UiKit.MUTED));
+        keys.add(Box.createVerticalStrut(8));
         JPanel grid = new JPanel(new GridBagLayout());
         grid.setOpaque(false);
         GridBagConstraints k = new GridBagConstraints();
-        k.insets = new Insets(4, 4, 4, 4);
+        k.insets = new Insets(3, 4, 3, 4);
         k.gridy = 0;
         k.anchor = GridBagConstraints.WEST;
-        k.gridx = 1;
-        grid.add(UiKit.label("Principale", UiKit.SMALL, UiKit.MUTED), k);
-        k.gridx = 2;
-        grid.add(UiKit.label("Secondaire", UiKit.SMALL, UiKit.MUTED), k);
+        String[] headers = {"Clavier", "Clavier (2)", "Manette"};
+        for (int h = 0; h < headers.length; h++) {
+            k.gridx = 1 + h;
+            grid.add(UiKit.label(headers[h], UiKit.SMALL, UiKit.MUTED), k);
+        }
+        String[] sections = {"Pilotage", "Objets et jeu", "Menus, pause et carte"};
         for (Action a : Action.values()) {
+            int section = a.group == Action.Group.MENU ? 2 : a.held ? 0 : 1;
+            boolean first = a == Action.AIM || a == Action.ITEM_1 || a == Action.MENU_UP;
+            if (first) {
+                k.gridy++;
+                k.gridx = 0;
+                k.gridwidth = 4;
+                JLabel title = UiKit.label(sections[section], UiKit.BODY_BOLD, UiKit.CYAN);
+                title.setBorder(BorderFactory.createEmptyBorder(8, 0, 2, 0));
+                grid.add(title, k);
+                k.gridwidth = 1;
+            }
             k.gridy++;
             k.gridx = 0;
             JLabel l = UiKit.label(a.label, UiKit.BODY, UiKit.TEXT);
-            l.setPreferredSize(new Dimension(170, 30));
+            l.setPreferredSize(new Dimension(230, 30));
             grid.add(l, k);
-            UiKit.NeonButton[] pair = new UiKit.NeonButton[2];
-            for (int slot = 0; slot < 2; slot++) {
+            UiKit.NeonButton[] row = new UiKit.NeonButton[3];
+            for (int slot = 0; slot < 3; slot++) {
                 UiKit.NeonButton b = UiKit.button("", false);
-                b.setPreferredSize(new Dimension(130, 36));
+                b.setPreferredSize(new Dimension(118, 32));
                 final int s = slot;
-                b.addActionListener(e -> startCapture(a, s));
-                pair[slot] = b;
+                if (slot < 2 && a.padOnly()) {
+                    b.setEnabled(false);
+                } else {
+                    b.addActionListener(e -> {
+                        if (s < 2) {
+                            startCapture(a, s);
+                        } else {
+                            startPadCapture(a);
+                        }
+                    });
+                    b.addMouseListener(new java.awt.event.MouseAdapter() {
+                        @Override
+                        public void mousePressed(java.awt.event.MouseEvent e) {
+                            if (javax.swing.SwingUtilities.isRightMouseButton(e)) {
+                                clearBinding(a, s);
+                            }
+                        }
+                    });
+                }
+                row[slot] = b;
                 k.gridx = 1 + slot;
                 grid.add(b, k);
             }
-            keyButtons.put(a, pair);
+            keyButtons.put(a, row);
         }
-        grid.setAlignmentX(Component.LEFT_ALIGNMENT);
-        keys.add(grid);
-        keys.add(Box.createVerticalStrut(8));
-        keys.add(UiKit.label("Touches fixes : Échap (pause), 1-6 (objets), B (conquête), Tab (carte), M (radar), V (vue 3D), F10 (hôte : fin)",
-                UiKit.SMALL, UiKit.MUTED));
+        javax.swing.JScrollPane scroll = new javax.swing.JScrollPane(grid);
+        scroll.setOpaque(false);
+        scroll.getViewport().setOpaque(false);
+        scroll.setBorder(BorderFactory.createEmptyBorder());
+        scroll.getVerticalScrollBar().setUnitIncrement(24);
+        scroll.setPreferredSize(new Dimension(660, 330));
+        scroll.setAlignmentX(Component.LEFT_ALIGNMENT);
+        keys.add(scroll);
         keys.add(Box.createVerticalStrut(10));
         UiKit.NeonButton reset = UiKit.button("Touches par défaut", false);
         reset.addActionListener(e -> {
@@ -232,9 +270,9 @@ public final class OptionsScreen extends Screen {
             e.getValue().setText((e.getKey() == mode ? "✓ " : "") + e.getKey().label);
         }
         modeHelp.setText(switch (mode) {
-            case KEYBOARD -> "Flèches ou ZQSD pour piloter, Espace pour tirer.";
+            case KEYBOARD -> "Touches du clavier ci-dessous (colonnes Clavier).";
             case KEYBOARD_MOUSE -> "Le vaisseau vise la souris · clic gauche : tir · clic droit : avancer · molette : téléport.";
-            case GAMEPAD -> Gamepad.shared().status() + " · stick gauche : diriger · RT : avancer · RB : tir · B : téléport.";
+            case GAMEPAD -> Gamepad.shared().status() + " · boutons ci-dessous (colonne Manette), menus compris.";
         });
         modeHelp.setForeground(mode == ControlMode.GAMEPAD && !Gamepad.shared().connected() ? UiKit.GOLD : UiKit.MUTED);
     }
@@ -256,10 +294,25 @@ public final class OptionsScreen extends Screen {
         KeyBindings b = app.profile().bindings();
         for (Map.Entry<Action, UiKit.NeonButton[]> e : keyButtons.entrySet()) {
             for (int slot = 0; slot < 2; slot++) {
-                e.getValue()[slot].setText(KeyBindings.keyName(b.get(e.getKey(), slot)));
+                e.getValue()[slot].setText(e.getKey().padOnly() ? "" : KeyBindings.keyName(b.get(e.getKey(), slot)));
                 e.getValue()[slot].setAccent(UiKit.CYAN);
             }
+            PadButton pb = b.pad(e.getKey());
+            e.getValue()[2].setText(pb.label);
+            e.getValue()[2].setAccent(pb == PadButton.NONE ? UiKit.CYAN : new java.awt.Color(pb.color));
         }
+    }
+
+    private void clearBinding(Action action, int slot) {
+        stopCapture();
+        if (slot < 2) {
+            app.profile().bindings().set(action, slot, 0);
+        } else {
+            app.profile().bindings().setPad(action, PadButton.NONE);
+        }
+        message.setForeground(UiKit.MUTED);
+        message.setText("« " + action.label + " » : case vidée (pense à enregistrer).");
+        refreshKeys();
     }
 
     private void startCapture(Action action, int slot) {
@@ -269,35 +322,98 @@ public final class OptionsScreen extends Screen {
         button.setText("Appuie…");
         button.setAccent(UiKit.GOLD);
         message.setForeground(UiKit.GOLD);
-        message.setText("Nouvelle touche pour « " + action.label + " » (Échap : annuler, Retour arrière : vider)");
+        message.setText("Nouvelle touche pour « " + action.label + " » (clic ailleurs : annuler)");
+        com.spacegame.client.input.MenuNavigator.setSuspended(true);
         capture = e -> {
             if (e.getID() != KeyEvent.KEY_PRESSED) {
                 return true; // on avale aussi les relâchements pendant la capture
             }
             int code = e.getKeyCode();
-            if (code == KeyEvent.VK_ESCAPE) {
-                message.setText(" ");
-            } else if (code == KeyEvent.VK_BACK_SPACE || code == KeyEvent.VK_DELETE) {
-                app.profile().bindings().set(action, slot, 0);
-                message.setForeground(UiKit.MUTED);
-                message.setText("Touche retirée (pense à enregistrer).");
-            } else {
-                app.profile().bindings().set(action, slot, code);
-                message.setForeground(UiKit.MUTED);
-                message.setText("« " + action.label + " » : " + KeyBindings.keyName(code) + " (pense à enregistrer).");
-            }
+            app.profile().bindings().set(action, slot, code);
+            message.setForeground(UiKit.MUTED);
+            message.setText("« " + action.label + " » : " + KeyBindings.keyName(code) + " (pense à enregistrer).");
             stopCapture();
             refreshKeys();
             return true;
         };
         KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher(capture);
+        cancelOnClick();
     }
+
+    /** Capture d'un bouton de manette (ou d'un stick pour « Diriger »). */
+    private void startPadCapture(Action action) {
+        stopCapture();
+        refreshKeys();
+        UiKit.NeonButton button = keyButtons.get(action)[2];
+        button.setText("Appuie…");
+        button.setAccent(UiKit.GOLD);
+        message.setForeground(UiKit.GOLD);
+        message.setText(action.padOnly() ? "Pousse le stick qui dirigera le vaisseau"
+                : "Appuie sur le bouton de la manette pour « " + action.label + " » (même bouton : le retirer)");
+        com.spacegame.client.input.MenuNavigator.setSuspended(true);
+        Gamepad pad = Gamepad.shared();
+        padCapture = new javax.swing.Timer(16, null);
+        final boolean[] armed = {false};
+        padCapture.addActionListener(ev -> {
+            pad.poll(0.016);
+            if (!armed[0]) {
+                // attend que tous les boutons soient relâchés (le bouton qui a ouvert la capture)
+                armed[0] = PadButton.firstHeld(pad) == null;
+                return;
+            }
+            PadButton chosen = null;
+            if (action.padOnly()) {
+                if (Math.hypot(pad.leftX(), pad.leftY()) > 0.6) {
+                    chosen = PadButton.LEFT_STICK;
+                } else if (Math.hypot(pad.rightX(), pad.rightY()) > 0.6) {
+                    chosen = PadButton.RIGHT_STICK;
+                }
+            } else {
+                chosen = PadButton.firstPressed(pad);
+            }
+            if (chosen == null) {
+                return;
+            }
+            KeyBindings b = app.profile().bindings();
+            if (!action.padOnly() && chosen == b.pad(action)) {
+                chosen = PadButton.NONE;
+            }
+            b.setPad(action, chosen);
+            message.setForeground(UiKit.MUTED);
+            message.setText("« " + action.label + " » : " + chosen.label + " (pense à enregistrer).");
+            stopCapture();
+            refreshKeys();
+        });
+        padCapture.start();
+        cancelOnClick();
+    }
+
+    /** Un clic n'importe où annule la capture en cours. */
+    private void cancelOnClick() {
+        java.awt.Toolkit.getDefaultToolkit().addAWTEventListener(cancelListener, java.awt.AWTEvent.MOUSE_EVENT_MASK);
+    }
+
+    private final java.awt.event.AWTEventListener cancelListener = ev -> {
+        if (ev.getID() == java.awt.event.MouseEvent.MOUSE_PRESSED && (capture != null || padCapture != null)) {
+            javax.swing.SwingUtilities.invokeLater(() -> {
+                stopCapture();
+                refreshKeys();
+                message.setText(" ");
+            });
+        }
+    };
 
     private void stopCapture() {
         if (capture != null) {
             KeyboardFocusManager.getCurrentKeyboardFocusManager().removeKeyEventDispatcher(capture);
             capture = null;
         }
+        if (padCapture != null) {
+            padCapture.stop();
+            padCapture = null;
+        }
+        java.awt.Toolkit.getDefaultToolkit().removeAWTEventListener(cancelListener);
+        com.spacegame.client.input.MenuNavigator.setSuspended(false);
     }
 
     private static JPanel card() {
