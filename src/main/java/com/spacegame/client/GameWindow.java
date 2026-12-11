@@ -2,6 +2,8 @@ package com.spacegame.client;
 
 import javax.swing.JComponent;
 import javax.swing.JFrame;
+import javax.swing.SwingUtilities;
+import com.spacegame.client.audio.Sound;
 import java.awt.Dimension;
 import java.awt.GraphicsDevice;
 import java.awt.GraphicsEnvironment;
@@ -17,6 +19,8 @@ public final class GameWindow extends JFrame {
 
     private JComponent content;
     private boolean fullscreen;
+    /** Vrai pendant le passage plein écran / fenêtre (la fenêtre est recréée, pas fermée). */
+    private boolean reconfiguring;
 
     /**
      * @param title   titre de la fenêtre
@@ -48,6 +52,24 @@ public final class GameWindow extends JFrame {
                     onClose.run();
                 }
             }
+
+            /**
+             * Dernière fenêtre du jeu fermée : on coupe le son et on termine le programme. Sans cela, les minuteries
+             * Swing (navigation à la manette) garderaient Java ouvert en arrière-plan, et la musique continuerait.
+             */
+            @Override
+            public void windowClosed(WindowEvent e) {
+                if (reconfiguring || GameWindow.this.isDisplayable()) {
+                    return; // simple passage en plein écran ou en fenêtre
+                }
+                for (java.awt.Frame f : java.awt.Frame.getFrames()) {
+                    if (f != GameWindow.this && f.isDisplayable()) {
+                        return; // une autre fenêtre de joueur est encore ouverte (démonstration multi-fenêtres)
+                    }
+                }
+                Sound.shutdown();
+                System.exit(0);
+            }
         });
     }
 
@@ -71,6 +93,7 @@ public final class GameWindow extends JFrame {
         fullscreen = value;
         GraphicsDevice device = GraphicsEnvironment.getLocalGraphicsEnvironment().getDefaultScreenDevice();
         boolean visible = isVisible();
+        reconfiguring = true;
         dispose();
         setUndecorated(value);
         if (value) {
@@ -87,5 +110,6 @@ public final class GameWindow extends JFrame {
         if (content != null) {
             content.requestFocusInWindow();
         }
+        SwingUtilities.invokeLater(() -> reconfiguring = false); // après l'événement « fenêtre fermée » de dispose()
     }
 }

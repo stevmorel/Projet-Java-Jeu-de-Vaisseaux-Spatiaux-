@@ -58,6 +58,24 @@ public final class Sound {
         }
     }
 
+    /** Coupe immédiatement le son et la musique (fermeture du jeu). */
+    public static void shutdown() {
+        Thread t;
+        synchronized (LOCK) {
+            t = thread;
+            thread = null;
+        }
+        available = false;
+        if (t != null) {
+            t.interrupt();
+            try {
+                t.join(300);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
     /** Vrai si une sortie son a été ouverte. */
     public static boolean isAvailable() {
         return available;
@@ -151,7 +169,8 @@ public final class Sound {
             mixer.render(bytes);
             line.write(bytes, 0, bytes.length);
         }
-        line.drain();
+        line.stop();
+        line.flush(); // fermeture : on coupe net, sans jouer la fin du tampon
         line.close();
     }
 
