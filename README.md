@@ -1,4 +1,15 @@
-# Odyssée Stellaire — Jeu de vaisseaux spatiaux (Projet Java n°7, Jalons 1 à 4 + créatures)
+# Odyssée Stellaire — Jeu de vaisseaux spatiaux (Projet Java n°7)
+
+📄 **[Rapport du projet](docs/RAPPORT.md)** (architecture, simulation, réseau, rendu 3D, tests).
+
+![Menu principal](docs/captures/capture-menu-manette.png)
+
+| | |
+|---|---|
+| ![Créatures en 3D](docs/captures/capture-3d-creatures.png) | ![Garage](docs/captures/capture-3d-garage.png) |
+| ![Carte du monde](docs/captures/capture-carte-manette.png) | ![Touches réglables](docs/captures/capture-options-touches.png) |
+| ![Boutique](docs/captures/capture-boutique.png) | ![Territoire](docs/captures/capture-territoire.png) |
+
 
 100 % Java SE (Swing / Java 2D), aucune dépendance externe. Java 17 ou plus récent (testé avec Java 21).
 
