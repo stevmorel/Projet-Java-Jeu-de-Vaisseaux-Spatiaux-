@@ -84,6 +84,19 @@ clients voient la même.
   niveau 3) et revenus en jetons, même hors ligne (stockage 24 h). En ligne, chaque joueur déclare ses territoires
   à la connexion et peut conquérir ceux des autres.
 
+## Rendu 3D
+
+Le monde est affiché en **3D** par un petit moteur écrit en Java pur (package `client/render3d`, sans bibliothèque) :
+caméra perspective inclinée qui suit le vaisseau, modèles 3D construits par programme (vaisseaux extrudés à partir
+des plans du garage, rochers à facettes propres à chaque graine, corps des créatures en volume), éclairage plat,
+élimination des faces arrière et tri des faces par profondeur (algorithme du peintre), ombres portées sur un sol
+quadrillé, colonnes de lumière pour les balises et points de passage. Les aperçus du menu et du garage montrent
+aussi le vaisseau en 3D.
+
+La **physique ne change pas** : la partie se joue sur le plan z = 0, en (x, y, angle), comme le demande le sujet
+(rotation, poussée vectorielle, collisions circulaires) ; le serveur et le réseau sont identiques. Seule la façon de
+montrer le monde change. La touche **V** (ou Options) rebascule sur la vue de dessus 2D d'origine.
+
 ## Commandes par défaut (modifiables dans Options)
 
 | Action | Touches |
@@ -96,6 +109,7 @@ clients voient la même.
 | Pause / menu | Échap |
 | Carte du monde | Tab (molette : zoom, clic : point de passage, C : recentrer) |
 | Radar | M |
+| Vue 3D / vue de dessus 2D | V |
 | Objets de l'inventaire | 1 à 6 |
 | Conquérir le secteur | B |
 | Niveau +1 / −1 (debug, solo) | PgHaut / PgBas |
@@ -116,6 +130,7 @@ clients voient la même.
       client/      GameWindow, GamePanel (rendu + HUD), InputController, GameApp (navigation),
                    GameSession / SoloSession / NetworkSession
       client/render/   ShipRenderer (vaisseaux dessinés en Java 2D), CreatureRenderer, SpaceBackground (parallaxe)
+      client/render3d/ Camera3D, Mesh, Shapes3D, Models3D, MeshPainter, Scene3D (moteur 3D en Java pur)
       client/hud/      Radar (radar rond), WorldMap (carte Tab), Waypoint, Hotbar (inventaire)
       client/ui/       écrans du menu (MenuScreen, GarageScreen, MissionsScreen, OptionsScreen, ProfileScreen,
                        HelpScreen, MultiplayerScreen) et style commun (UiKit, Screen, ShipPreview)
@@ -140,6 +155,6 @@ clients voient la même.
     javac -encoding UTF-8 -d out $(find src -name "*.java")
     java -cp out com.spacegame.SelfTest
 
-57 vérifications : monde continu, régions, téléportation sûre, combat entre joueurs, créatures (classes, combat,
+60 vérifications : rendu 3D (caméra, modèles), monde continu, régions, téléportation sûre, combat entre joueurs, créatures (classes, combat,
 primes, zones de raid, encodage réseau), soins, objets, conquête de territoire, profil / missions / jetons / cibles du jour,
 réseau (noms uniques, modèle de vaisseau, ping, cadence, paquets invalides, départ d'un joueur, fin et relance).

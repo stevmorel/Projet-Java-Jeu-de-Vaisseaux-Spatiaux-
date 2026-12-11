@@ -39,6 +39,7 @@ public final class OptionsScreen extends Screen {
     private final Map<Action, UiKit.NeonButton[]> keyButtons = new EnumMap<>(Action.class);
     private final JCheckBox fullscreen = checkbox("Plein écran");
     private final JCheckBox minimap = checkbox("Afficher le radar (touche M en jeu)");
+    private final JCheckBox render3d = checkbox("Rendu 3D du monde (touche V en jeu)");
     private final JCheckBox fps = checkbox("Afficher les images par seconde (FPS)");
     private final JLabel message = UiKit.label(" ", UiKit.BODY_BOLD, UiKit.GREEN);
 
@@ -114,6 +115,7 @@ public final class OptionsScreen extends Screen {
         right.add(Box.createVerticalStrut(22));
         right.add(section("Affichage"));
         right.add(fullscreen);
+        right.add(render3d);
         right.add(minimap);
         right.add(fps);
         right.add(Box.createVerticalStrut(26));
@@ -138,6 +140,7 @@ public final class OptionsScreen extends Screen {
         nameField.setText(p.name());
         fullscreen.setSelected(p.fullscreen());
         minimap.setSelected(p.showMinimap());
+        render3d.setSelected(p.render3d());
         fps.setSelected(p.showFps());
         message.setText(" ");
         refreshKeys();
@@ -155,6 +158,7 @@ public final class OptionsScreen extends Screen {
         nameField.setText(p.name());
         p.setFullscreen(fullscreen.isSelected());
         p.setShowMinimap(minimap.isSelected());
+        p.setRender3d(render3d.isSelected());
         p.setShowFps(fps.isSelected());
         p.save();
         app.applyDisplaySettings();

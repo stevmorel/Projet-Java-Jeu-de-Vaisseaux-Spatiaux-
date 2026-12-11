@@ -47,6 +47,7 @@ public final class PlayerProfile {
     private final KeyBindings bindings = new KeyBindings();
     private boolean fullscreen;
     private boolean showMinimap = true;
+    private boolean render3d = true;
     private boolean showFps;
     private String lastHost = "localhost";
     private int lastPort = 5000;
@@ -113,6 +114,7 @@ public final class PlayerProfile {
         }
         p.setProperty("fullscreen", Boolean.toString(fullscreen));
         p.setProperty("minimap", Boolean.toString(showMinimap));
+        p.setProperty("render3d", Boolean.toString(render3d));
         p.setProperty("fps", Boolean.toString(showFps));
         p.setProperty("lastHost", lastHost);
         p.setProperty("lastPort", Integer.toString(lastPort));
@@ -157,6 +159,7 @@ public final class PlayerProfile {
         }
         fullscreen = Boolean.parseBoolean(p.getProperty("fullscreen", "false"));
         showMinimap = Boolean.parseBoolean(p.getProperty("minimap", "true"));
+        render3d = Boolean.parseBoolean(p.getProperty("render3d", "true"));
         showFps = Boolean.parseBoolean(p.getProperty("fps", "false"));
         lastHost = p.getProperty("lastHost", lastHost);
         lastPort = parseInt(p.getProperty("lastPort"), lastPort);
@@ -523,6 +526,15 @@ public final class PlayerProfile {
 
     public synchronized void setShowMinimap(boolean value) {
         showMinimap = value;
+    }
+
+    /** Rendu 3D du monde (sinon vue de dessus 2D). */
+    public synchronized boolean render3d() {
+        return render3d;
+    }
+
+    public synchronized void setRender3d(boolean value) {
+        render3d = value;
     }
 
     public synchronized boolean showFps() {

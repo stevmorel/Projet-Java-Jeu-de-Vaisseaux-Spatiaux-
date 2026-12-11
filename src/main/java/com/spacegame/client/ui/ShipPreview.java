@@ -1,6 +1,7 @@
 package com.spacegame.client.ui;
 
-import com.spacegame.client.render.ShipRenderer;
+import com.spacegame.client.render3d.Camera3D;
+import com.spacegame.client.render3d.Scene3D;
 import com.spacegame.model.ShipCatalog;
 import com.spacegame.model.ShipModel;
 
@@ -18,6 +19,9 @@ import java.awt.geom.Point2D;
 /** Aperçu animé d'un vaisseau (garage, menu) : il tourne lentement au-dessus d'un socle lumineux. */
 @SuppressWarnings("serial")
 public final class ShipPreview extends JComponent {
+
+    /** Moteur 3D partagé par les aperçus (tous dessinés sur le fil Swing). */
+    private static final Scene3D SCENE = new Scene3D();
 
     private final Timer timer;
     private int modelId;
@@ -74,13 +78,12 @@ public final class ShipPreview extends JComponent {
         double ring = size * 0.36;
         g2.draw(new Ellipse2D.Double(cx - ring, cy - ring, ring * 2, ring * 2));
 
-        double scale = size / (m.radius() * 5.0);
-        double angle = rotating ? -Math.PI / 2 + Math.sin(time * 0.6) * 0.5 : -Math.PI / 2;
-        Graphics2D sg = (Graphics2D) g2.create();
-        sg.translate(cx, cy + Math.sin(time * 1.6) * size * 0.012);
-        sg.scale(scale, scale);
-        ShipRenderer.draw(sg, modelId, 0, 0, angle, true, 1f, time);
-        sg.dispose();
+        // Modèle 3D qui tourne lentement sur lui-même, vu en plongée
+        double scale = size / (m.radius() * 7.0);
+        double yaw = rotating ? -Math.PI / 2 + time * 0.7 : -Math.PI / 2 - 0.6;
+        Camera3D cam = new Camera3D(0, 0, (int) w, (int) h, scale, Math.toRadians(55));
+        SCENE.drawShipModel(g2, cam, modelId, 0, 0, Math.sin(time * 1.6) * m.radius() * 0.08, yaw,
+                Math.sin(time * 0.9) * 0.12, 1f, true, time);
         g2.dispose();
     }
 }

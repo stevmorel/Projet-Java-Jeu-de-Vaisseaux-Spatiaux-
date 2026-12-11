@@ -55,6 +55,7 @@ public final class SelfTest {
         regionTests();
         creatureTests();
         supportTests();
+        render3dTests();
         profileTests();
         networkTests();
         System.out.println();
@@ -352,6 +353,29 @@ public final class SelfTest {
             }
         }
         return n;
+    }
+
+    /** Moteur 3D : projection de la caméra et construction des modèles (sans fenêtre). */
+    private static void render3dTests() {
+        com.spacegame.client.render3d.Camera3D cam =
+                new com.spacegame.client.render3d.Camera3D(1000, 2000, 1280, 720, 1.1);
+        double[] p = new double[3];
+        boolean center = cam.project(1000, 2000, 0, p) && Math.abs(p[0] - 640) < 1e-6 && Math.abs(p[1] - 360) < 1e-6
+                && Math.abs(cam.scaleAt(1000, 2000, 0) - 1.1) < 1e-9;
+        check(center, "3D : le vaisseau suivi est au centre de l'écran, à l'échelle de la vue 2D");
+        boolean north = cam.project(1000, 1500, 0, p) && p[1] < 360 && cam.scaleAt(1000, 1500, 0) < 1.1;
+        check(north, "3D : le nord est en haut de l'écran et plus loin (perspective)");
+        com.spacegame.client.render3d.Models3D models = new com.spacegame.client.render3d.Models3D();
+        boolean shipsOk = true;
+        for (int id = 0; id <= ShipCatalog.PIRATE; id++) {
+            shipsOk &= models.ship(id).faceCount() > 40;
+        }
+        boolean creaturesOk = true;
+        for (CreatureSpecies sp : CreatureSpecies.values()) {
+            creaturesOk &= models.creature(sp).faceCount() > 10;
+        }
+        check(shipsOk && creaturesOk && models.rock(42).faceCount() == 80,
+                "3D : modèles des 8 vaisseaux, des 6 créatures et des rochers construits");
     }
 
     private static void supportTests() {

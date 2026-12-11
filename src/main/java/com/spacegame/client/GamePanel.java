@@ -13,10 +13,13 @@ import com.spacegame.client.render.CreatureRenderer;
 import com.spacegame.client.render.ShipRenderer;
 import com.spacegame.client.render.TerritoryRenderer;
 import com.spacegame.client.render.SpaceBackground;
+import com.spacegame.client.render3d.Camera3D;
+import com.spacegame.client.render3d.Scene3D;
 import com.spacegame.model.AsteroidState;
 import com.spacegame.model.CreatureState;
 import com.spacegame.model.GameEvent;
 import com.spacegame.model.GameSnapshot;
+import com.spacegame.model.PickupState;
 import com.spacegame.model.ItemType;
 import com.spacegame.model.PointOfInterest;
 import com.spacegame.model.ProjectileState;
@@ -125,6 +128,12 @@ public final class GamePanel extends JPanel {
 
     private boolean paused;
     private boolean showMinimap;
+    /** Rendu 3D (caméra inclinée) ou vue de dessus 2D d'origine. */
+    private boolean render3d;
+    private final Scene3D scene = new Scene3D();
+    /** Caméra 3D de l'image en cours ({@code null} en vue 2D). */
+    private Camera3D cam;
+    private final double[] proj = new double[3];
     private List<TcpLobbyClient.Score> ranking;
     private double rankingTimer;
     private final Rectangle resumeButton = new Rectangle();
@@ -142,6 +151,7 @@ public final class GamePanel extends JPanel {
         this.listener = listener;
         this.bindings = profile != null ? profile.bindings() : new KeyBindings();
         this.showMinimap = profile == null || profile.showMinimap();
+        this.render3d = profile == null || profile.render3d();
         this.tracker = profile != null
                 ? new StatsTracker(profile, session.localPlayerId(), session.isOnline(), this::toast)
                 : null;
@@ -274,6 +284,13 @@ public final class GamePanel extends JPanel {
                 if (worldMap.isOpen()) {
                     worldMap.recenter();
                 }
+            }
+            case KeyEvent.VK_V -> {
+                render3d = !render3d;
+                if (profile != null) {
+                    profile.setRender3d(render3d);
+                }
+                toast(render3d ? "Vue 3D" : "Vue de dessus 2D");
             }
             case KeyEvent.VK_M -> {
                 showMinimap = !showMinimap;
@@ -601,7 +618,11 @@ public final class GamePanel extends JPanel {
             world.scale(scale, scale);
             world.translate(-camX, -camY);
             background.draw(world, camX, camY, viewW, viewH, frameDt);
-            if (snap != null) {
+            cam = render3d ? new Camera3D(camX, camY, getWidth(), getHeight(), scale) : null;
+            if (cam != null) {
+                world.dispose();
+                paintWorld3D(g2, snap);
+            } else if (snap != null) {
                 TerritoryRenderer.drawTerritories(world, snap, session.localPlayerId(), camX, camY, viewW, viewH, time);
                 TerritoryRenderer.drawPickups(world, snap, time);
                 drawRelics(world);
@@ -610,9 +631,11 @@ public final class GamePanel extends JPanel {
                 drawProjectiles(world, snap);
                 drawShips(world, snap);
             }
-            drawParticles(world);
-            drawWaypointBeacon(world);
-            world.dispose();
+            if (cam == null) {
+                drawParticles(world);
+                drawWaypointBeacon(world);
+                world.dispose();
+            }
 
             if (snap != null) {
                 drawOffscreenMarkers(g2, snap, scale);
@@ -692,13 +715,19 @@ public final class GamePanel extends JPanel {
                 continue;
             }
             CreatureRenderer.draw(g, c, time);
+            drawCreatureLabel(g, c, c.x, c.y - c.radius * 1.6 - 14, 1);
+        }
+    }
+
+    /** Classe, nom et jauge de vie d'une créature ; (cx, by) = centre du haut de la jauge. */
+    private void drawCreatureLabel(Graphics2D g, CreatureState c, double cx, double by, double barScale) {
+        {
             boolean showLabel = c.bountyId != 0 || c.threat.ordinal() >= ThreatClass.C.ordinal() || c.hp < c.maxHp;
             if (!showLabel || c.species == com.spacegame.model.CreatureSpecies.LUCIOLES && c.hp >= c.maxHp) {
-                continue;
+                return;
             }
-            double barW = Math.max(36, c.radius * 2.2);
-            double bx = c.x - barW / 2;
-            double by = c.y - c.radius * 1.6 - 14;
+            double barW = Math.max(36, c.radius * 2.2 * barScale);
+            double bx = cx - barW / 2;
             g.setColor(new Color(0, 0, 0, 150));
             g.fill(new Rectangle2D.Double(bx - 1, by - 1, barW + 2, 6));
             g.setColor(CreatureRenderer.classColor(c.threat));
@@ -708,7 +737,7 @@ public final class GamePanel extends JPanel {
             g.setFont(LABEL_FONT);
             FontMetrics fm = g.getFontMetrics();
             g.setColor(c.bountyId != 0 ? new Color(255, 215, 70) : CreatureRenderer.classColor(c.threat));
-            g.drawString(label, (float) (c.x - fm.stringWidth(label) / 2.0), (float) (by - 4));
+            g.drawString(label, (float) (cx - fm.stringWidth(label) / 2.0), (float) (by - 4));
         }
     }
 
@@ -725,6 +754,12 @@ public final class GamePanel extends JPanel {
             if (poi.type() != PointOfInterest.Type.RELIC || isTargetDone(poi.id()) || !onScreen(poi.x(), poi.y(), 60)) {
                 continue;
             }
+            drawRelic(g, poi, true);
+        }
+    }
+
+    private void drawRelic(Graphics2D g, PointOfInterest poi, boolean withLabel) {
+        {
             double pulse = 0.5 + 0.5 * Math.sin(time * 3);
             double r = 34 + 8 * pulse;
             g.setPaint(new java.awt.RadialGradientPaint((float) poi.x(), (float) poi.y(), (float) r,
@@ -735,6 +770,9 @@ public final class GamePanel extends JPanel {
             rg.rotate(time * 0.8);
             Radar.drawRelicIcon(rg, 0, 0, 14);
             rg.dispose();
+            if (!withLabel) {
+                return;
+            }
             g.setFont(LABEL_FONT);
             FontMetrics fm = g.getFontMetrics();
             String label = poi.name() + " · " + poi.reward() + " jetons";
@@ -764,8 +802,9 @@ public final class GamePanel extends JPanel {
         }
         double cx = getWidth() / 2.0;
         double cy = getHeight() / 2.0;
-        double sx = cx + (waypoint.x() - camX) * scale;
-        double sy = cy + (waypoint.y() - camY) * scale;
+        double[] sp = toScreen(waypoint.x(), waypoint.y(), scale);
+        double sx = sp[0];
+        double sy = sp[1];
         String text = waypoint.label() + "  " + Math.round(Math.hypot(waypoint.x() - me.x, waypoint.y() - me.y) / 100) / 10.0 + " k";
         g.setFont(LABEL_FONT);
         FontMetrics fm = g.getFontMetrics();
@@ -807,11 +846,23 @@ public final class GamePanel extends JPanel {
         for (CreatureState c : snap.creatures()) {
             shooters.put(c.id, c);
         }
-        g.setStroke(new BasicStroke(3f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
         for (ProjectileState p : snap.projectiles()) {
             if (!onScreen(p.x, p.y, 20)) {
                 continue;
             }
+            if (cam != null) {
+                Graphics2D dg = cam.decal(g, p.x, p.y, 0);
+                drawProjectile(dg, p, shooters);
+                dg.dispose();
+            } else {
+                drawProjectile(g, p, shooters);
+            }
+        }
+    }
+
+    private void drawProjectile(Graphics2D g, ProjectileState p, Map<Integer, CreatureState> shooters) {
+        g.setStroke(new BasicStroke(3f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+        {
             boolean mine = p.ownerId == session.localPlayerId();
             boolean creature = p.ownerId < 0;
             CreatureState shooter = creature ? shooters.get(-p.ownerId) : null;
@@ -846,16 +897,15 @@ public final class GamePanel extends JPanel {
             if (s.shieldTimer > 0 || s.nanoTimer > 0) {
                 TerritoryRenderer.drawShipEffects(g, s, time);
             }
-            drawShipLabel(g, s, local);
+            drawShipLabel(g, s, local, s.x, s.y - s.model().radius() - 32);
         }
     }
 
     /** Nom, niveau et jauge de vie au-dessus du vaisseau. */
-    private void drawShipLabel(Graphics2D g, ShipState s, boolean local) {
+    private void drawShipLabel(Graphics2D g, ShipState s, boolean local, double cx, double by) {
         double barW = 44;
         double barH = 5;
-        double bx = s.x - barW / 2;
-        double by = s.y - s.model().radius() - 32;
+        double bx = cx - barW / 2;
         g.setColor(new Color(0, 0, 0, 150));
         g.fill(new Rectangle2D.Double(bx - 1, by - 1, barW + 2, barH + 2));
         g.setColor(hpColor(s));
@@ -865,7 +915,7 @@ public final class GamePanel extends JPanel {
         g.setColor(s.bot ? new Color(255, 120, 100) : local ? CYAN : TEXT);
         String label = s.bot ? "Pirate  Nv." + s.level : s.name + "  Nv." + s.level;
         FontMetrics fm = g.getFontMetrics();
-        g.drawString(label, (float) (s.x - fm.stringWidth(label) / 2.0), (float) (by - 4));
+        g.drawString(label, (float) (cx - fm.stringWidth(label) / 2.0), (float) (by - 4));
     }
 
     private void drawParticles(Graphics2D g) {
@@ -890,8 +940,9 @@ public final class GamePanel extends JPanel {
             if (s.id == me.id || !s.alive || s.bot) {
                 continue;
             }
-            double sx = cx + (s.x - camX) * scale;
-            double sy = cy + (s.y - camY) * scale;
+            double[] sp = toScreen(s.x, s.y, scale);
+            double sx = sp[0];
+            double sy = sp[1];
             if (sx >= 0 && sx <= getWidth() && sy >= 0 && sy <= getHeight()) {
                 continue;
             }
@@ -965,7 +1016,7 @@ public final class GamePanel extends JPanel {
         String help = bindings.describe(Action.ROTATE_LEFT) + " " + bindings.describe(Action.ROTATE_RIGHT)
                 + " : tourner   " + bindings.describe(Action.THRUST) + " : avancer   "
                 + bindings.describe(Action.BRAKE) + " : freiner   " + bindings.describe(Action.FIRE) + " : tir   "
-                + bindings.describe(Action.TELEPORT) + " : téléport.   1-6 : objets   B : conquérir   Tab : carte   M : radar"
+                + bindings.describe(Action.TELEPORT) + " : téléport.   1-6 : objets   B : conquérir   Tab : carte   M : radar   V : vue 2D/3D"
                 + "   Échap : pause"
                 + (session.canControlMatch() ? "   F10 : fin de partie" : "");
         g.setFont(SMALL_FONT);
@@ -1243,7 +1294,133 @@ public final class GamePanel extends JPanel {
     // Utilitaires de dessin
     // ------------------------------------------------------------------------------------------
 
+    /**
+     * Position à l'écran d'un point du plan de jeu. En 3D, un point derrière la caméra est renvoyé loin dans sa
+     * direction (pour les flèches de bord d'écran).
+     */
+    private double[] toScreen(double x, double y, double scale) {
+        if (cam != null) {
+            if (cam.project(x, y, 0, proj)) {
+                return new double[]{proj[0], proj[1]};
+            }
+            return new double[]{getWidth() / 2.0 + (x - camX) * 1000, getHeight() * 2.0};
+        }
+        return new double[]{getWidth() / 2.0 + (x - camX) * scale, getHeight() / 2.0 + (y - camY) * scale};
+    }
+
+    /** Objet de la scène 3D à dessiner dans l'ordre de profondeur. */
+    private record Drawable(double depth, Runnable painter) {
+    }
+
+    /** Le monde en 3D : sol, ombres, objets posés, objets en volume triés par profondeur, tirs, puis textes. */
+    private void paintWorld3D(Graphics2D g, GameSnapshot snap) {
+        scene.drawGround(g, cam, snap, session.localPlayerId(), time);
+        if (snap == null) {
+            drawParticles3D(g);
+            return;
+        }
+        List<Drawable> drawables = new ArrayList<>();
+        for (AsteroidState a : snap.asteroids()) {
+            if (onScreen(a.x, a.y, a.radius + 120)) {
+                scene.drawShadow(g, cam, a.x, a.y, a.radius * 0.95);
+            }
+            if (onScreen(a.x, a.y, a.radius)) {
+                drawables.add(new Drawable(cam.depth(a.x, a.y, 0), () -> scene.drawAsteroid(g, cam, a)));
+            }
+        }
+        for (CreatureState c : snap.creatures()) {
+            if (onScreen(c.x, c.y, c.radius * 3 + 120)) {
+                scene.drawShadow(g, cam, c.x, c.y, c.radius);
+            }
+            if (onScreen(c.x, c.y, c.radius * 3)) {
+                drawables.add(new Drawable(cam.depth(c.x, c.y, 0), () -> scene.drawCreature(g, cam, c, time)));
+            }
+        }
+        for (ShipState s : snap.ships()) {
+            if (!s.alive) {
+                continue;
+            }
+            if (onScreen(s.x, s.y, 180)) {
+                scene.drawShadow(g, cam, s.x, s.y, s.model().radius() * 1.1);
+            }
+            if (onScreen(s.x, s.y, 60)) {
+                boolean blink = s.shieldTimer <= 0 && s.invulnerableTimer > 0
+                        && ((int) (s.invulnerableTimer * 12)) % 2 == 0;
+                float alpha = blink ? 0.35f : 1f;
+                drawables.add(new Drawable(cam.depth(s.x, s.y, 0), () -> scene.drawShip(g, cam, s, alpha, time)));
+            }
+        }
+        for (PickupState p : snap.pickups()) {
+            if (onScreen(p.x, p.y, 40)) {
+                scene.drawShadow(g, cam, p.x, p.y, 10);
+                drawables.add(new Drawable(cam.depth(p.x, p.y, 0), () -> {
+                    Graphics2D dg = cam.decal(g, p.x, p.y, 0);
+                    TerritoryRenderer.drawPickup(dg, p, time);
+                    dg.dispose();
+                }));
+            }
+        }
+        for (PointOfInterest poi : regions.pointsOfInterestAround(camX, camY, 1, RegionMap.currentDay())) {
+            if (poi.type() != PointOfInterest.Type.RELIC || isTargetDone(poi.id()) || !onScreen(poi.x(), poi.y(), 60)) {
+                continue;
+            }
+            scene.drawPillar(g, cam, poi.x(), poi.y(), new Color(80, 230, 255), 90, time);
+            Graphics2D dg = cam.decal(g, poi.x(), poi.y(), 0);
+            drawRelic(dg, poi, false);
+            dg.dispose();
+            if (cam.project(poi.x(), poi.y(), 40, proj)) {
+                String label = poi.name() + " · " + poi.reward() + " jetons";
+                g.setFont(LABEL_FONT);
+                g.setColor(new Color(160, 240, 255));
+                g.drawString(label, (float) (proj[0] - g.getFontMetrics().stringWidth(label) / 2.0), (float) proj[1]);
+            }
+        }
+        if (waypoint != null && onScreen(waypoint.x(), waypoint.y(), 40)) {
+            scene.drawPillar(g, cam, waypoint.x(), waypoint.y(), new Color(255, 215, 60), 320, time);
+            Graphics2D dg = cam.decal(g, waypoint.x(), waypoint.y(), 0);
+            drawWaypointBeacon(dg);
+            dg.dispose();
+        }
+
+        drawables.sort(Comparator.comparingDouble(Drawable::depth).reversed());
+        for (Drawable d : drawables) {
+            d.painter().run();
+        }
+        drawProjectiles(g, snap);
+        drawParticles3D(g);
+
+        // Textes à l'écran (taille fixe), au-dessus des objets
+        for (CreatureState c : snap.creatures()) {
+            if (onScreen(c.x, c.y, c.radius * 3) && cam.project(c.x, c.y, c.radius * 0.9, proj)) {
+                double k = cam.focalScale(proj[2]);
+                drawCreatureLabel(g, c, proj[0], proj[1] - c.radius * k * 1.2 - 12, k);
+            }
+        }
+        for (ShipState s : snap.ships()) {
+            if (s.alive && onScreen(s.x, s.y, 60) && cam.project(s.x, s.y, 10, proj)) {
+                double k = cam.focalScale(proj[2]);
+                drawShipLabel(g, s, s.id == session.localPlayerId(), proj[0], proj[1] - s.model().radius() * k - 22);
+            }
+        }
+    }
+
+    private void drawParticles3D(Graphics2D g) {
+        for (Particle p : particles) {
+            if (!cam.project(p.x, p.y, 0, proj)) {
+                continue;
+            }
+            double size = p.size * cam.focalScale(proj[2]);
+            float alpha = (float) Math.max(0, Math.min(1, p.life / 0.6));
+            Color c = p.color;
+            g.setColor(new Color(c.getRed(), c.getGreen(), c.getBlue(), (int) (alpha * 255)));
+            g.fill(new Ellipse2D.Double(proj[0] - size / 2, proj[1] - size / 2, size, size));
+        }
+    }
+
     private boolean onScreen(double x, double y, double margin) {
+        if (cam != null) {
+            return cam.visible(x, y, 0, margin);
+        }
         double scale = Math.min(getWidth() / GameConfig.VIEW_WIDTH, getHeight() / GameConfig.VIEW_HEIGHT);
         double halfW = getWidth() / scale / 2 + margin;
         double halfH = getHeight() / scale / 2 + margin;

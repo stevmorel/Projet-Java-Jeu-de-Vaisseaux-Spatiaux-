@@ -108,6 +108,13 @@ public final class TerritoryRenderer {
     /** Orbes de soin : sphère verte pulsante marquée d'une croix. */
     public static void drawPickups(Graphics2D g, GameSnapshot snap, double time) {
         for (PickupState p : snap.pickups()) {
+            drawPickup(g, p, time);
+        }
+    }
+
+    /** Un orbe de soin (repère du monde). */
+    public static void drawPickup(Graphics2D g, PickupState p, double time) {
+        {
             double pulse = 0.5 + 0.5 * Math.sin(time * 5 + p.id);
             double r = 11 + 2 * pulse;
             g.setPaint(new RadialGradientPaint((float) p.x, (float) p.y, (float) (r * 2.6), new float[]{0f, 1f},

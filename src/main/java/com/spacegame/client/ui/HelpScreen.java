@@ -58,6 +58,7 @@ public final class HelpScreen extends Screen {
                 + "<tr><td style='color:#96A5C8'>Pause / menu</td><td><b>Échap</b></td></tr>"
                 + "<tr><td style='color:#96A5C8'>Carte du monde</td><td><b>Tab</b></td></tr>"
                 + "<tr><td style='color:#96A5C8'>Radar</td><td><b>M</b></td></tr>"
+                + "<tr><td style='color:#96A5C8'>Vue 3D / vue de dessus 2D</td><td><b>V</b></td></tr>"
                 + "<tr><td style='color:#96A5C8'>Objets de l'inventaire</td><td><b>1 à 6</b></td></tr>"
                 + "<tr><td style='color:#96A5C8'>Conquérir le secteur</td><td><b>B</b></td></tr></table>"
                 + "<p style='color:#96A5C8'>Les touches se changent dans Options.</p>"

@@ -131,6 +131,72 @@ public final class ShipRenderer {
                 Role.ACCENT, false, false);
     }
 
+    // Données pour le rendu 3D -----------------------------------------------------------------------
+
+    /**
+     * Pièce d'un vaisseau exportée pour le rendu 3D : polygone fermé (x, y alternés, repère normalisé), rôle
+     * ({@code 0} fuselage, {@code 1} aile, {@code 2} accent, {@code 3} sombre, {@code 4} lumineux) et couleur.
+     */
+    public record Shape3D(double[] polygon, int role, int color, boolean fuselage) {
+    }
+
+    /** Facteur d'échelle entre le repère normalisé du dessin et les unités du monde. */
+    public static double designScale(int modelId) {
+        return ShipCatalog.get(modelId).radius() * design(modelId).scale() * VISUAL_SCALE;
+    }
+
+    /** Pièces du modèle (les ailes symétriques sont dédoublées ; le fuselage est donné en demi-contour). */
+    public static List<Shape3D> shapes(int modelId) {
+        ShipModel model = ShipCatalog.get(modelId);
+        Color primary = new Color(model.primaryColor());
+        Color accent = new Color(model.accentColor());
+        List<Shape3D> list = new ArrayList<>();
+        for (Part p : design(modelId).parts()) {
+            Color c = switch (p.role()) {
+                case BODY -> primary;
+                case WING -> shade(primary, 0.82);
+                case ACCENT, GLOW -> accent;
+                case DARK -> shade(primary, 0.45);
+            };
+            if (p.halfOutline()) {
+                list.add(new Shape3D(p.pts().clone(), p.role().ordinal(), c.getRGB(), true));
+                continue;
+            }
+            list.add(new Shape3D(mirror(p.pts(), 1), p.role().ordinal(), c.getRGB(), false));
+            if (p.mirrored()) {
+                list.add(new Shape3D(mirror(p.pts(), -1), p.role().ordinal(), c.getRGB(), false));
+            }
+        }
+        return list;
+    }
+
+    /** Verrière : {x, y, largeur, hauteur} dans le repère normalisé. */
+    public static double[] canopy(int modelId) {
+        return design(modelId).canopy().clone();
+    }
+
+    /** Réacteurs : {x, y, rayon} dans le repère normalisé. */
+    public static double[][] engines(int modelId) {
+        double[][] e = design(modelId).engines();
+        double[][] copy = new double[e.length][];
+        for (int i = 0; i < e.length; i++) {
+            copy[i] = e[i].clone();
+        }
+        return copy;
+    }
+
+    private static Design design(int modelId) {
+        return DESIGNS[Math.max(0, Math.min(DESIGNS.length - 1, modelId))];
+    }
+
+    private static double[] mirror(double[] pts, int ySign) {
+        double[] out = pts.clone();
+        for (int i = 1; i < out.length; i += 2) {
+            out[i] *= ySign;
+        }
+        return out;
+    }
+
     // Dessin ------------------------------------------------------------------------------------------
 
     /**
