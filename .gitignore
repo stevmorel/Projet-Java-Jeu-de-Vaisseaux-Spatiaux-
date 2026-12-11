@@ -1,0 +1,16 @@
+# Compilation
+bin/
+out/
+build/
+target/
+*.class
+
+# Eclipse / IntelliJ
+.metadata/
+.settings/
+.idea/
+*.iml
+
+# Système
+.DS_Store
+Thumbs.db

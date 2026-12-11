@@ -1,0 +1,1324 @@
+package com.spacegame.client;
+
+import com.spacegame.client.hud.Hotbar;
+import com.spacegame.client.hud.Radar;
+import com.spacegame.client.hud.Waypoint;
+import com.spacegame.client.hud.WorldMap;
+import com.spacegame.client.profile.Action;
+import com.spacegame.client.profile.KeyBindings;
+import com.spacegame.client.profile.PlayerProfile;
+import com.spacegame.client.profile.StatsTracker;
+import com.spacegame.client.profile.TerritoryRules;
+import com.spacegame.client.render.CreatureRenderer;
+import com.spacegame.client.render.ShipRenderer;
+import com.spacegame.client.render.TerritoryRenderer;
+import com.spacegame.client.render.SpaceBackground;
+import com.spacegame.model.AsteroidState;
+import com.spacegame.model.CreatureState;
+import com.spacegame.model.GameEvent;
+import com.spacegame.model.GameSnapshot;
+import com.spacegame.model.ItemType;
+import com.spacegame.model.PointOfInterest;
+import com.spacegame.model.ProjectileState;
+import com.spacegame.model.Region;
+import com.spacegame.model.ShipCatalog;
+import com.spacegame.model.ShipState;
+import com.spacegame.model.TerritoryState;
+import com.spacegame.model.ThreatClass;
+import com.spacegame.network.TcpLobbyClient;
+import com.spacegame.simulation.GameConfig;
+import com.spacegame.simulation.RegionMap;
+
+import javax.swing.JPanel;
+import javax.swing.Timer;
+import java.awt.AlphaComposite;
+import java.awt.BasicStroke;
+import java.awt.Color;
+import java.awt.Dimension;
+import java.awt.Font;
+import java.awt.FontMetrics;
+import java.awt.GradientPaint;
+import java.awt.Graphics;
+import java.awt.Graphics2D;
+import java.awt.Rectangle;
+import java.awt.RenderingHints;
+import java.awt.Toolkit;
+import java.awt.event.ActionEvent;
+import java.awt.event.KeyEvent;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
+import java.awt.event.MouseWheelEvent;
+import java.awt.geom.Ellipse2D;
+import java.awt.geom.Line2D;
+import java.awt.geom.Path2D;
+import java.awt.geom.Rectangle2D;
+import java.awt.geom.RoundRectangle2D;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+
+/**
+ * Écran de jeu : dessine le monde continu autour du vaisseau local (caméra qui le suit), les effets de
+ * particules, les créatures et le HUD (PV, score, région traversée, radar circulaire, point de passage,
+ * classement en direct, statut réseau), ainsi que les écrans superposés : carte du monde (Tab), salle d'attente,
+ * pause, vaisseau détruit et classement de fin de partie.
+ * <p>
+ * Il ne connaît que {@link GameSession} : la même classe sert en solo et en réseau.
+ */
+@SuppressWarnings("serial")
+public final class GamePanel extends JPanel {
+
+    /** Demandes de l'écran de jeu vers l'application. */
+    public interface Listener {
+        /** Le joueur veut quitter la partie (retour au menu ou fermeture). */
+        void onExitRequested();
+    }
+
+    private static final int FRAME_MS = 16; // ≈ 60 FPS
+    private static final Font HUD_FONT = new Font(Font.SANS_SERIF, Font.BOLD, 14);
+    private static final Font SMALL_FONT = new Font(Font.SANS_SERIF, Font.PLAIN, 12);
+    private static final Font LABEL_FONT = new Font(Font.SANS_SERIF, Font.BOLD, 11);
+    private static final Font BIG_FONT = new Font(Font.SANS_SERIF, Font.BOLD, 30);
+    private static final Font TITLE_FONT = new Font(Font.SANS_SERIF, Font.BOLD, 22);
+    private static final Color PANEL_BG = new Color(8, 14, 32, 190);
+    private static final Color PANEL_BORDER = new Color(90, 160, 255, 110);
+    private static final Color CYAN = new Color(90, 220, 255);
+    private static final Color TEXT = new Color(225, 235, 255);
+    private static final Color MUTED = new Color(150, 165, 200);
+
+    private final GameSession session;
+    private final KeyBindings bindings;
+    private final PlayerProfile profile;
+    private final Listener listener;
+    private final StatsTracker tracker;
+    private final InputController input;
+    private final Timer timer;
+    private final Random random = new Random();
+    private final List<Particle> particles = new ArrayList<>();
+    private final SpaceBackground background = new SpaceBackground();
+    private final RegionMap regions = RegionMap.shared();
+    private final List<Toast> toasts = new ArrayList<>();
+    private final Radar radar = new Radar();
+    private final WorldMap worldMap = new WorldMap(this::setWaypoint);
+    private final Map<Integer, String> bountyNames = new HashMap<>();
+    private Waypoint waypoint;
+    private final Hotbar hotbar = new Hotbar();
+
+    private GameSnapshot current;
+    private long lastEventId;
+    private long lastFrameNanos = System.nanoTime();
+    private long fpsWindowStart = System.nanoTime();
+    private int framesInWindow;
+    private int fps;
+    private double time;
+    private double frameDt;
+
+    private double camX;
+    private double camY;
+    private boolean cameraReady;
+    private Region shownRegion;
+    private double regionBannerTimer;
+
+    private boolean paused;
+    private boolean showMinimap;
+    private List<TcpLobbyClient.Score> ranking;
+    private double rankingTimer;
+    private final Rectangle resumeButton = new Rectangle();
+    private final Rectangle quitButton = new Rectangle();
+
+    /**
+     * @param session  partie à afficher (solo ou réseau)
+     * @param profile  profil du joueur (touches, réglages, statistiques des missions) ; {@code null} = réglages
+     *                 par défaut et aucune statistique enregistrée
+     * @param listener reçoit la demande de sortie (peut être {@code null})
+     */
+    public GamePanel(GameSession session, PlayerProfile profile, Listener listener) {
+        this.session = session;
+        this.profile = profile;
+        this.listener = listener;
+        this.bindings = profile != null ? profile.bindings() : new KeyBindings();
+        this.showMinimap = profile == null || profile.showMinimap();
+        this.tracker = profile != null
+                ? new StatsTracker(profile, session.localPlayerId(), session.isOnline(), this::toast)
+                : null;
+
+        setPreferredSize(new Dimension((int) GameConfig.VIEW_WIDTH, (int) GameConfig.VIEW_HEIGHT));
+        setBackground(Color.BLACK);
+        setFocusable(true);
+        setDoubleBuffered(true);
+        setFocusTraversalKeysEnabled(false);
+        MouseAdapter mouse = new MouseAdapter() {
+            @Override
+            public void mousePressed(MouseEvent e) {
+                requestFocusInWindow();
+                if (worldMap.isOpen() && !paused) {
+                    worldMap.mousePressed(e);
+                } else if (paused) {
+                    if (resumeButton.contains(e.getPoint())) {
+                        setPausedState(false);
+                    } else if (quitButton.contains(e.getPoint())) {
+                        requestExit();
+                    }
+                } else if (ranking != null) {
+                    ranking = null;
+                }
+            }
+
+            @Override
+            public void mouseReleased(MouseEvent e) {
+                if (worldMap.isOpen() && !paused) {
+                    worldMap.mouseReleased(e);
+                }
+            }
+
+            @Override
+            public void mouseDragged(MouseEvent e) {
+                if (worldMap.isOpen() && !paused) {
+                    worldMap.mouseDragged(e);
+                }
+            }
+
+            @Override
+            public void mouseMoved(MouseEvent e) {
+                if (worldMap.isOpen()) {
+                    worldMap.mouseMoved(e);
+                }
+            }
+
+            @Override
+            public void mouseWheelMoved(MouseWheelEvent e) {
+                if (worldMap.isOpen() && !paused) {
+                    worldMap.mouseWheel(e, e.getWheelRotation());
+                }
+            }
+        };
+        addMouseListener(mouse);
+        addMouseMotionListener(mouse);
+        addMouseWheelListener(mouse);
+
+        if (profile != null) {
+            session.declareTerritories(profile.territoryList());
+        }
+        input = new InputController(bindings, session::setInput, this::onOtherKey);
+        input.attach(this);
+
+        timer = new Timer(FRAME_MS, this::onFrame);
+        timer.start();
+    }
+
+    /** Arrête l'animation et enregistre les statistiques (à appeler quand on quitte l'écran). */
+    public void stop() {
+        timer.stop();
+        if (tracker != null) {
+            tracker.finish();
+        }
+    }
+
+    /** Affiche un message temporaire en haut de l'écran (ex. mission accomplie). */
+    public void toast(String message) {
+        toasts.add(new Toast(message, 4.5));
+    }
+
+    /** Affiche le classement de fin de partie par-dessus le jeu. */
+    public void showRanking(List<TcpLobbyClient.Score> scores) {
+        this.ranking = new ArrayList<>(scores);
+        this.rankingTimer = 12;
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Clavier hors pilotage
+    // ------------------------------------------------------------------------------------------
+
+    private void onOtherKey(int keyCode) {
+        switch (keyCode) {
+            case KeyEvent.VK_ESCAPE -> {
+                if (worldMap.isOpen() && !paused) {
+                    toggleMap();
+                } else if (ranking != null) {
+                    ranking = null;
+                } else {
+                    setPausedState(!paused);
+                }
+            }
+            case KeyEvent.VK_ENTER -> {
+                if (paused) {
+                    requestExit();
+                } else if (ranking != null) {
+                    ranking = null;
+                } else if (session.isOnline() && current == null && session.canControlMatch()) {
+                    session.startMatch();
+                }
+            }
+            case KeyEvent.VK_F10 -> {
+                if (session.canControlMatch() && current != null) {
+                    session.endMatch();
+                }
+            }
+            case KeyEvent.VK_1, KeyEvent.VK_2, KeyEvent.VK_3, KeyEvent.VK_4, KeyEvent.VK_5, KeyEvent.VK_6,
+                 KeyEvent.VK_NUMPAD1, KeyEvent.VK_NUMPAD2, KeyEvent.VK_NUMPAD3, KeyEvent.VK_NUMPAD4,
+                 KeyEvent.VK_NUMPAD5, KeyEvent.VK_NUMPAD6 -> {
+                int slot = keyCode >= KeyEvent.VK_NUMPAD0 ? keyCode - KeyEvent.VK_NUMPAD0 : keyCode - KeyEvent.VK_0;
+                useItem(ItemType.of(slot - 1));
+            }
+            case KeyEvent.VK_B -> requestCapture();
+            case KeyEvent.VK_TAB -> {
+                if (!paused && current != null) {
+                    toggleMap();
+                }
+            }
+            case KeyEvent.VK_C -> {
+                if (worldMap.isOpen()) {
+                    worldMap.recenter();
+                }
+            }
+            case KeyEvent.VK_M -> {
+                showMinimap = !showMinimap;
+                if (profile != null) {
+                    profile.setShowMinimap(showMinimap);
+                }
+            }
+            case KeyEvent.VK_PAGE_UP, KeyEvent.VK_ADD -> {
+                if (worldMap.isOpen()) {
+                    worldMap.zoomBy(1.25);
+                } else {
+                    session.adjustLevel(+1);
+                }
+            }
+            case KeyEvent.VK_PAGE_DOWN, KeyEvent.VK_SUBTRACT -> {
+                if (worldMap.isOpen()) {
+                    worldMap.zoomBy(0.8);
+                } else {
+                    session.adjustLevel(-1);
+                }
+            }
+            default -> { }
+        }
+    }
+
+    private void setPausedState(boolean value) {
+        paused = value;
+        input.setEnabled(!value && !worldMap.isOpen());
+        session.setPaused(value || (worldMap.isOpen() && !session.isOnline()));
+    }
+
+    /**
+     * Ouvre ou ferme la carte. En solo, le jeu est suspendu pendant la consultation ; en ligne, la partie continue
+     * (le vaisseau s'arrête de piloter tant que la carte est ouverte).
+     */
+    private void toggleMap() {
+        if (worldMap.isOpen()) {
+            worldMap.close();
+        } else {
+            worldMap.open(current == null ? null : current.findShip(session.localPlayerId()));
+        }
+        setPausedState(paused);
+    }
+
+    /** Touche 1 à 6 : active l'objet si le joueur en possède (le serveur confirme). */
+    private void useItem(ItemType item) {
+        if (item == null || paused || worldMap.isOpen() || current == null) {
+            return;
+        }
+        if (profile == null || !profile.canUse(item)) {
+            toast(item.label + " : rien dans l'inventaire — achète-le à la Boutique");
+            return;
+        }
+        if (!hotbar.ready(item)) {
+            return;
+        }
+        session.useItem(item);
+    }
+
+    /** Touche B : conquête du secteur courant (vérifie d'abord que le joueur peut la payer). */
+    private void requestCapture() {
+        ShipState me = current == null ? null : current.findShip(session.localPlayerId());
+        if (me == null || paused || worldMap.isOpen() || !me.alive) {
+            return;
+        }
+        int sx = RegionMap.sectorIndex(me.x);
+        int sy = RegionMap.sectorIndex(me.y);
+        if (profile != null && profile.hasTerritory() && !profile.ownsSector(sx, sy)
+                && profile.tokens() < TerritoryRules.claimCost(sx, sy)) {
+            toast("Conquête : il faut " + TerritoryRules.claimCost(sx, sy) + " jetons (tu en as " + profile.tokens() + ")");
+            return;
+        }
+        session.requestCapture();
+    }
+
+    /** Nouveau point de passage choisi sur la carte ({@code null} = effacé). */
+    private void setWaypoint(Waypoint value) {
+        waypoint = value;
+        if (value != null) {
+            toast("Point de passage : " + value.label());
+        }
+    }
+
+    /** Vrai si la cible de la carte a déjà été obtenue aujourd'hui (profil). */
+    private boolean isTargetDone(int targetId) {
+        return profile != null && profile.isTargetDone(RegionMap.currentDay(), targetId);
+    }
+
+    private void requestExit() {
+        if (listener != null) {
+            listener.onExitRequested();
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Mise à jour (une fois par image, sur l'EDT)
+    // ------------------------------------------------------------------------------------------
+
+    private void onFrame(ActionEvent ignored) {
+        long now = System.nanoTime();
+        double dt = Math.min(0.05, (now - lastFrameNanos) / 1e9);
+        lastFrameNanos = now;
+        frameDt = dt;
+        time += dt;
+
+        GameSnapshot snapshot = session.snapshot();
+        current = snapshot;
+        if (tracker != null) {
+            tracker.observe(snapshot);
+        }
+        if (snapshot != null) {
+            consumeEvents(snapshot);
+            updateCamera(snapshot, dt);
+            updateWaypoint(snapshot);
+        } else {
+            lastEventId = 0; // pas de partie : les identifiants d'événements d'une nouvelle partie repartiront de 1
+        }
+        updateParticles(dt);
+        hotbar.update(dt);
+
+        regionBannerTimer = Math.max(0, regionBannerTimer - dt);
+        if (ranking != null) {
+            rankingTimer -= dt;
+            if (rankingTimer <= 0) {
+                ranking = null;
+            }
+        }
+        Iterator<Toast> it = toasts.iterator();
+        while (it.hasNext()) {
+            Toast t = it.next();
+            t.life -= dt;
+            if (t.life <= 0) {
+                it.remove();
+            }
+        }
+
+        framesInWindow++;
+        if (now - fpsWindowStart >= 1_000_000_000L) {
+            fps = framesInWindow;
+            framesInWindow = 0;
+            fpsWindowStart = now;
+        }
+        repaint();
+    }
+
+    /** La caméra suit le vaisseau local avec un léger amorti ; détecte l'entrée dans une nouvelle région. */
+    private void updateCamera(GameSnapshot snap, double dt) {
+        ShipState me = snap.findShip(session.localPlayerId());
+        if (me == null) {
+            return;
+        }
+        double tx = me.x + me.vx * 0.25;
+        double ty = me.y + me.vy * 0.25;
+        if (!cameraReady || Math.hypot(tx - camX, ty - camY) > 900) {
+            camX = tx;
+            camY = ty;
+            cameraReady = true;
+        } else {
+            double k = 1 - Math.exp(-7 * dt);
+            camX += (tx - camX) * k;
+            camY += (ty - camY) * k;
+        }
+        Region r = regions.regionAt(me.x, me.y);
+        if (shownRegion == null || r.key() != shownRegion.key()) {
+            shownRegion = r;
+            regionBannerTimer = 3.5;
+        }
+    }
+
+    /** Le point de passage disparaît une fois atteint, ou quand sa cible est obtenue. */
+    private void updateWaypoint(GameSnapshot snap) {
+        ShipState me = snap.findShip(session.localPlayerId());
+        if (waypoint == null || me == null) {
+            return;
+        }
+        boolean reached = waypoint.poiId() == 0 && Math.hypot(waypoint.x() - me.x, waypoint.y() - me.y) < 150;
+        if (reached || (waypoint.poiId() != 0 && isTargetDone(waypoint.poiId()))) {
+            toast("Point de passage atteint");
+            waypoint = null;
+        }
+    }
+
+    /** Transforme les nouveaux événements du monde en effets de particules (chaque événement une seule fois). */
+    private void consumeEvents(GameSnapshot snapshot) {
+        long maxId = lastEventId;
+        for (GameEvent e : snapshot.events()) {
+            if (e.id() <= lastEventId) {
+                continue;
+            }
+            maxId = Math.max(maxId, e.id());
+            switch (e.type()) {
+                case ASTEROID_BURST -> spawnBurst(e.x(), e.y(), 14 + (int) (e.size() * 0.8),
+                        70 + e.size() * 4, new Color(255, 170, 60), new Color(150, 140, 130), 3.2);
+                case SHIP_DESTROYED -> spawnBurst(e.x(), e.y(), 80, 320,
+                        new Color(255, 80, 50), new Color(255, 240, 150), 4.5);
+                case TELEPORT -> spawnBurst(e.x(), e.y(), 26, 140,
+                        new Color(90, 230, 255), new Color(200, 120, 255), 2.6);
+                case SHIP_HIT -> spawnBurst(e.x(), e.y(), 8, 160,
+                        new Color(255, 255, 200), new Color(255, 150, 60), 2.2);
+                case CREATURE_KILLED -> {
+                    Color cc = CreatureRenderer.classColor(ThreatClass.of(e.tag()));
+                    spawnBurst(e.x(), e.y(), 30 + e.tag() * 15, 140 + e.size() * 3,
+                            cc, new Color(200, 255, 220), 3.4);
+                }
+                case BOUNTY_KILLED -> {
+                    spawnBurst(e.x(), e.y(), 120, 420, new Color(255, 210, 60), new Color(255, 120, 40), 5);
+                    String name = bountyNames.getOrDefault(e.tag(), "La prime");
+                    if (e.actor() != session.localPlayerId()) {
+                        toast(name + " a été abattue par un autre pilote");
+                    }
+                }
+                case RELIC_COLLECTED -> spawnBurst(e.x(), e.y(), 40, 200,
+                        new Color(80, 230, 255), Color.WHITE, 3);
+                case ITEM_USED -> {
+                    ItemType item = ItemType.of(e.tag());
+                    if (item != null) {
+                        if (e.actor() == session.localPlayerId()) {
+                            hotbar.onUsed(item);
+                        }
+                        if (item == ItemType.SHOCKWAVE) {
+                            spawnRing(e.x(), e.y(), e.size(), new Color(item.color));
+                        } else {
+                            spawnBurst(e.x(), e.y(), 24, 160, new Color(item.color), Color.WHITE, 2.6);
+                        }
+                    }
+                }
+                case HEAL_PICKED -> spawnBurst(e.x(), e.y(), 26, 150, new Color(110, 255, 150), Color.WHITE, 3);
+                case CAPTURE_STARTED -> {
+                    spawnRing(e.x(), e.y(), 160, new Color(90, 220, 255));
+                    if (e.actor() == session.localPlayerId()) {
+                        toast("Conquête lancée : reste près de la balise et repousse les défenseurs !");
+                    }
+                }
+                case CAPTURE_DONE -> {
+                    if (e.actor() == session.localPlayerId()) {
+                        shownRegion = null; // la bannière se réaffiche avec « Ton territoire »
+                    }
+                    spawnRing(e.x(), e.y(), 400, new Color(255, 215, 60));
+                    spawnBurst(e.x(), e.y(), 90, 360, new Color(255, 215, 60), new Color(90, 220, 255), 4);
+                }
+                case CAPTURE_FAILED -> {
+                    if (e.actor() == session.localPlayerId()) {
+                        toast("Conquête échouée : tu t'es trop éloigné de la balise ou ton vaisseau a été détruit");
+                    }
+                }
+                case REFUSED -> {
+                    if (e.actor() == session.localPlayerId()) {
+                        toast(refusalText(e.tag()));
+                    }
+                }
+                default -> {
+                }
+            }
+        }
+        lastEventId = maxId;
+    }
+
+    /** Anneau de particules qui s'étend (onde de choc, balise). */
+    private void spawnRing(double x, double y, double radius, Color color) {
+        int n = 48;
+        for (int i = 0; i < n; i++) {
+            double a = i * Math.PI * 2 / n;
+            double v = radius / 0.45;
+            particles.add(new Particle(x, y, Math.cos(a) * v, Math.sin(a) * v, 0.5, color, 5));
+        }
+    }
+
+    private static String refusalText(int code) {
+        return switch (code) {
+            case 1 -> "Conquête impossible : la Station Origine est une zone neutre";
+            case 2 -> "Conquête impossible : les zones de raid n'appartiennent à personne";
+            case 3 -> "Ce secteur fait déjà partie de ton territoire";
+            case 4 -> "Conquête impossible : le secteur doit toucher ton territoire (haut, bas, gauche ou droite)";
+            case 5 -> "Une conquête est déjà en cours dans ce secteur";
+            default -> "Action refusée";
+        };
+    }
+
+    private void spawnBurst(double x, double y, int count, double speed, Color a, Color b, double size) {
+        for (int i = 0; i < count; i++) {
+            double angle = random.nextDouble() * Math.PI * 2;
+            double v = speed * (0.25 + random.nextDouble() * 0.75);
+            double life = 0.4 + random.nextDouble() * 0.7;
+            particles.add(new Particle(x, y, Math.cos(angle) * v, Math.sin(angle) * v, life,
+                    random.nextBoolean() ? a : b, size * (0.5 + random.nextDouble())));
+        }
+    }
+
+    private void updateParticles(double dt) {
+        Iterator<Particle> it = particles.iterator();
+        while (it.hasNext()) {
+            Particle p = it.next();
+            p.life -= dt;
+            if (p.life <= 0) {
+                it.remove();
+                continue;
+            }
+            p.x += p.vx * dt;
+            p.y += p.vy * dt;
+            p.vx *= 0.985;
+            p.vy *= 0.985;
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Rendu
+    // ------------------------------------------------------------------------------------------
+
+    @Override
+    protected void paintComponent(Graphics g) {
+        super.paintComponent(g);
+        Graphics2D g2 = (Graphics2D) g.create();
+        try {
+            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+            g2.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_SPEED);
+
+            GameSnapshot snap = current;
+            double scale = Math.min(getWidth() / GameConfig.VIEW_WIDTH, getHeight() / GameConfig.VIEW_HEIGHT);
+            double viewW = getWidth() / scale;
+            double viewH = getHeight() / scale;
+
+            Graphics2D world = (Graphics2D) g2.create();
+            world.translate(getWidth() / 2.0, getHeight() / 2.0);
+            world.scale(scale, scale);
+            world.translate(-camX, -camY);
+            background.draw(world, camX, camY, viewW, viewH, frameDt);
+            if (snap != null) {
+                TerritoryRenderer.drawTerritories(world, snap, session.localPlayerId(), camX, camY, viewW, viewH, time);
+                TerritoryRenderer.drawPickups(world, snap, time);
+                drawRelics(world);
+                drawAsteroids(world, snap);
+                drawCreatures(world, snap);
+                drawProjectiles(world, snap);
+                drawShips(world, snap);
+            }
+            drawParticles(world);
+            drawWaypointBeacon(world);
+            world.dispose();
+
+            if (snap != null) {
+                drawOffscreenMarkers(g2, snap, scale);
+                drawWaypointArrow(g2, snap, scale);
+                drawHud(g2, snap);
+                if (worldMap.isOpen()) {
+                    worldMap.draw(g2, getWidth(), getHeight(), snap, snap.findShip(session.localPlayerId()),
+                            waypoint, this::isTargetDone, time);
+                }
+            } else if (ranking == null) {
+                drawWaitingRoom(g2);
+            }
+            drawToasts(g2);
+            if (ranking != null) {
+                drawRanking(g2);
+            }
+            if (paused) {
+                drawPause(g2);
+            }
+        } finally {
+            g2.dispose();
+        }
+        Toolkit.getDefaultToolkit().sync(); // fluidité sous Linux
+    }
+
+    private void drawAsteroids(Graphics2D g, GameSnapshot snap) {
+        for (AsteroidState a : snap.asteroids()) {
+            if (!onScreen(a.x, a.y, a.radius)) {
+                continue;
+            }
+            Graphics2D ag = (Graphics2D) g.create();
+            ag.translate(a.x, a.y);
+            ag.rotate(a.angle);
+            Path2D.Double shape = asteroidShape(a);
+            ag.setPaint(new GradientPaint((float) -a.radius, (float) -a.radius, new Color(128, 116, 104),
+                    (float) a.radius, (float) a.radius, new Color(52, 46, 42)));
+            ag.fill(shape);
+            Random r = new Random(a.shapeSeed * 31);
+            ag.setColor(new Color(40, 35, 32, 150));
+            for (int i = 0; i < 3; i++) {
+                double cr = a.radius * (0.12 + r.nextDouble() * 0.14);
+                double cx = (r.nextDouble() - 0.5) * a.radius;
+                double cy = (r.nextDouble() - 0.5) * a.radius;
+                ag.fill(new Ellipse2D.Double(cx - cr, cy - cr, cr * 2, cr * 2));
+            }
+            ag.setColor(new Color(190, 176, 156));
+            ag.setStroke(new BasicStroke(1.6f));
+            ag.draw(shape);
+            ag.dispose();
+        }
+    }
+
+    /** Silhouette irrégulière déterministe (même graine => même forme chez tous les clients). */
+    private static Path2D.Double asteroidShape(AsteroidState a) {
+        Random r = new Random(a.shapeSeed);
+        int vertices = 11;
+        Path2D.Double path = new Path2D.Double();
+        for (int i = 0; i < vertices; i++) {
+            double ang = Math.PI * 2 * i / vertices;
+            double rad = a.radius * (0.72 + 0.38 * r.nextDouble());
+            double px = Math.cos(ang) * rad;
+            double py = Math.sin(ang) * rad;
+            if (i == 0) {
+                path.moveTo(px, py);
+            } else {
+                path.lineTo(px, py);
+            }
+        }
+        path.closePath();
+        return path;
+    }
+
+    /** Créatures, avec leur classe, leur nom (primes) et leur jauge de vie. */
+    private void drawCreatures(Graphics2D g, GameSnapshot snap) {
+        for (CreatureState c : snap.creatures()) {
+            if (!onScreen(c.x, c.y, c.radius * 3)) {
+                continue;
+            }
+            CreatureRenderer.draw(g, c, time);
+            boolean showLabel = c.bountyId != 0 || c.threat.ordinal() >= ThreatClass.C.ordinal() || c.hp < c.maxHp;
+            if (!showLabel || c.species == com.spacegame.model.CreatureSpecies.LUCIOLES && c.hp >= c.maxHp) {
+                continue;
+            }
+            double barW = Math.max(36, c.radius * 2.2);
+            double bx = c.x - barW / 2;
+            double by = c.y - c.radius * 1.6 - 14;
+            g.setColor(new Color(0, 0, 0, 150));
+            g.fill(new Rectangle2D.Double(bx - 1, by - 1, barW + 2, 6));
+            g.setColor(CreatureRenderer.classColor(c.threat));
+            g.fill(new Rectangle2D.Double(bx, by, barW * Math.max(0, Math.min(1, c.hp / (double) c.maxHp)), 4));
+            String name = c.bountyId != 0 ? bountyName(c) : c.species.label;
+            String label = "[" + c.threat.letter + "] " + name;
+            g.setFont(LABEL_FONT);
+            FontMetrics fm = g.getFontMetrics();
+            g.setColor(c.bountyId != 0 ? new Color(255, 215, 70) : CreatureRenderer.classColor(c.threat));
+            g.drawString(label, (float) (c.x - fm.stringWidth(label) / 2.0), (float) (by - 4));
+        }
+    }
+
+    private String bountyName(CreatureState c) {
+        return bountyNames.computeIfAbsent(c.bountyId, id -> {
+            PointOfInterest poi = regions.findPoi(id, c.x, c.y, RegionMap.currentDay());
+            return poi != null ? poi.name() : c.species.label;
+        });
+    }
+
+    /** Reliques du jour encore à récupérer, autour de la caméra (positions identiques pour tous les joueurs). */
+    private void drawRelics(Graphics2D g) {
+        for (PointOfInterest poi : regions.pointsOfInterestAround(camX, camY, 1, RegionMap.currentDay())) {
+            if (poi.type() != PointOfInterest.Type.RELIC || isTargetDone(poi.id()) || !onScreen(poi.x(), poi.y(), 60)) {
+                continue;
+            }
+            double pulse = 0.5 + 0.5 * Math.sin(time * 3);
+            double r = 34 + 8 * pulse;
+            g.setPaint(new java.awt.RadialGradientPaint((float) poi.x(), (float) poi.y(), (float) r,
+                    new float[]{0f, 1f}, new Color[]{new Color(80, 230, 255, 150), new Color(80, 230, 255, 0)}));
+            g.fill(new Ellipse2D.Double(poi.x() - r, poi.y() - r, r * 2, r * 2));
+            Graphics2D rg = (Graphics2D) g.create();
+            rg.translate(poi.x(), poi.y());
+            rg.rotate(time * 0.8);
+            Radar.drawRelicIcon(rg, 0, 0, 14);
+            rg.dispose();
+            g.setFont(LABEL_FONT);
+            FontMetrics fm = g.getFontMetrics();
+            String label = poi.name() + " · " + poi.reward() + " jetons";
+            g.setColor(new Color(160, 240, 255));
+            g.drawString(label, (float) (poi.x() - fm.stringWidth(label) / 2.0), (float) (poi.y() - 26));
+        }
+    }
+
+    /** Colonne lumineuse sur le point de passage quand il est à l'écran. */
+    private void drawWaypointBeacon(Graphics2D g) {
+        if (waypoint == null || !onScreen(waypoint.x(), waypoint.y(), 40)) {
+            return;
+        }
+        double pulse = 0.5 + 0.5 * Math.sin(time * 4);
+        g.setColor(new Color(255, 215, 60, (int) (60 + 60 * pulse)));
+        g.setStroke(new BasicStroke(2f));
+        double r = 26 + 10 * pulse;
+        g.draw(new Ellipse2D.Double(waypoint.x() - r, waypoint.y() - r, r * 2, r * 2));
+        Radar.drawWaypointIcon(g, waypoint.x(), waypoint.y() - 18, 10);
+    }
+
+    /** Flèche jaune au bord de l'écran vers le point de passage, avec la distance. */
+    private void drawWaypointArrow(Graphics2D g, GameSnapshot snap, double scale) {
+        ShipState me = snap.findShip(session.localPlayerId());
+        if (waypoint == null || me == null) {
+            return;
+        }
+        double cx = getWidth() / 2.0;
+        double cy = getHeight() / 2.0;
+        double sx = cx + (waypoint.x() - camX) * scale;
+        double sy = cy + (waypoint.y() - camY) * scale;
+        String text = waypoint.label() + "  " + Math.round(Math.hypot(waypoint.x() - me.x, waypoint.y() - me.y) / 100) / 10.0 + " k";
+        g.setFont(LABEL_FONT);
+        FontMetrics fm = g.getFontMetrics();
+        if (sx >= 0 && sx <= getWidth() && sy >= 0 && sy <= getHeight()) {
+            g.setColor(new Color(255, 225, 120));
+            g.drawString(text, (float) (sx - fm.stringWidth(text) / 2.0), (float) (sy + 30));
+            return;
+        }
+        double ang = Math.atan2(sy - cy, sx - cx);
+        double margin = 46;
+        double kx = (getWidth() / 2.0 - margin) / Math.max(1e-6, Math.abs(Math.cos(ang)));
+        double ky = (getHeight() / 2.0 - margin) / Math.max(1e-6, Math.abs(Math.sin(ang)));
+        double k = Math.min(kx, ky);
+        double ax = cx + Math.cos(ang) * k;
+        double ay = cy + Math.sin(ang) * k;
+        Graphics2D ag = (Graphics2D) g.create();
+        ag.translate(ax, ay);
+        ag.rotate(ang);
+        Path2D.Double arrow = new Path2D.Double();
+        arrow.moveTo(16, 0);
+        arrow.lineTo(-10, -11);
+        arrow.lineTo(-5, 0);
+        arrow.lineTo(-10, 11);
+        arrow.closePath();
+        ag.setColor(new Color(255, 215, 60, 230));
+        ag.fill(arrow);
+        ag.setColor(new Color(60, 40, 0));
+        ag.draw(arrow);
+        ag.dispose();
+        double tx = Math.max(6, Math.min(getWidth() - fm.stringWidth(text) - 6,
+                ax - fm.stringWidth(text) / 2.0 - Math.cos(ang) * 36));
+        double ty = Math.max(14, Math.min(getHeight() - 6, ay - Math.sin(ang) * 28 + 4));
+        g.setColor(new Color(255, 225, 120));
+        g.drawString(text, (float) tx, (float) ty);
+    }
+
+    private void drawProjectiles(Graphics2D g, GameSnapshot snap) {
+        Map<Integer, CreatureState> shooters = new HashMap<>();
+        for (CreatureState c : snap.creatures()) {
+            shooters.put(c.id, c);
+        }
+        g.setStroke(new BasicStroke(3f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+        for (ProjectileState p : snap.projectiles()) {
+            if (!onScreen(p.x, p.y, 20)) {
+                continue;
+            }
+            boolean mine = p.ownerId == session.localPlayerId();
+            boolean creature = p.ownerId < 0;
+            CreatureState shooter = creature ? shooters.get(-p.ownerId) : null;
+            Color creatureColor = shooter != null ? new Color(shooter.species.glowColor) : new Color(220, 140, 255);
+            if (creature) {
+                g.setColor(new Color(creatureColor.getRed(), creatureColor.getGreen(), creatureColor.getBlue(), 90));
+                g.fill(new Ellipse2D.Double(p.x - p.radius * 2, p.y - p.radius * 2, p.radius * 4, p.radius * 4));
+            }
+            Color core = creature ? creatureColor : p.hostile ? new Color(255, 90, 70)
+                    : mine ? new Color(255, 245, 160) : new Color(160, 255, 170);
+            double len = Math.max(1e-6, Math.hypot(p.vx, p.vy));
+            double tail = 14;
+            g.setColor(new Color(core.getRed(), core.getGreen(), core.getBlue(), 90));
+            g.draw(new Line2D.Double(p.x, p.y, p.x - p.vx / len * tail, p.y - p.vy / len * tail));
+            g.setColor(core);
+            g.fill(new Ellipse2D.Double(p.x - p.radius, p.y - p.radius, p.radius * 2, p.radius * 2));
+        }
+    }
+
+    private void drawShips(Graphics2D g, GameSnapshot snap) {
+        for (ShipState s : snap.ships()) {
+            if (!s.alive || !onScreen(s.x, s.y, 60)) {
+                continue;
+            }
+            boolean local = s.id == session.localPlayerId();
+            boolean blink = s.shieldTimer <= 0 && s.invulnerableTimer > 0 && ((int) (s.invulnerableTimer * 12)) % 2 == 0;
+            float alpha = blink ? 0.35f : 1f;
+            if (s.afterburnerTimer > 0 || s.overdriveTimer > 0) {
+                TerritoryRenderer.drawShipEffects(g, s, time);
+            }
+            ShipRenderer.draw(g, s.modelId, s.x, s.y, s.angle, s.thrusting, alpha, time + s.id);
+            if (s.shieldTimer > 0 || s.nanoTimer > 0) {
+                TerritoryRenderer.drawShipEffects(g, s, time);
+            }
+            drawShipLabel(g, s, local);
+        }
+    }
+
+    /** Nom, niveau et jauge de vie au-dessus du vaisseau. */
+    private void drawShipLabel(Graphics2D g, ShipState s, boolean local) {
+        double barW = 44;
+        double barH = 5;
+        double bx = s.x - barW / 2;
+        double by = s.y - s.model().radius() - 32;
+        g.setColor(new Color(0, 0, 0, 150));
+        g.fill(new Rectangle2D.Double(bx - 1, by - 1, barW + 2, barH + 2));
+        g.setColor(hpColor(s));
+        g.fill(new Rectangle2D.Double(bx, by, barW * hpRatio(s), barH));
+
+        g.setFont(LABEL_FONT);
+        g.setColor(s.bot ? new Color(255, 120, 100) : local ? CYAN : TEXT);
+        String label = s.bot ? "Pirate  Nv." + s.level : s.name + "  Nv." + s.level;
+        FontMetrics fm = g.getFontMetrics();
+        g.drawString(label, (float) (s.x - fm.stringWidth(label) / 2.0), (float) (by - 4));
+    }
+
+    private void drawParticles(Graphics2D g) {
+        for (Particle p : particles) {
+            float alpha = (float) Math.max(0, Math.min(1, p.life / 0.6));
+            Color c = p.color;
+            g.setColor(new Color(c.getRed(), c.getGreen(), c.getBlue(), (int) (alpha * 255)));
+            g.fill(new Ellipse2D.Double(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size));
+        }
+    }
+
+    /** Flèches au bord de l'écran vers les autres joueurs hors champ (avec leur distance). */
+    private void drawOffscreenMarkers(Graphics2D g, GameSnapshot snap, double scale) {
+        ShipState me = snap.findShip(session.localPlayerId());
+        if (me == null) {
+            return;
+        }
+        double cx = getWidth() / 2.0;
+        double cy = getHeight() / 2.0;
+        g.setFont(LABEL_FONT);
+        for (ShipState s : snap.ships()) {
+            if (s.id == me.id || !s.alive || s.bot) {
+                continue;
+            }
+            double sx = cx + (s.x - camX) * scale;
+            double sy = cy + (s.y - camY) * scale;
+            if (sx >= 0 && sx <= getWidth() && sy >= 0 && sy <= getHeight()) {
+                continue;
+            }
+            double ang = Math.atan2(sy - cy, sx - cx);
+            double margin = 34;
+            double kx = (getWidth() / 2.0 - margin) / Math.max(1e-6, Math.abs(Math.cos(ang)));
+            double ky = (getHeight() / 2.0 - margin) / Math.max(1e-6, Math.abs(Math.sin(ang)));
+            double k = Math.min(kx, ky);
+            double ax = cx + Math.cos(ang) * k;
+            double ay = cy + Math.sin(ang) * k;
+            Graphics2D ag = (Graphics2D) g.create();
+            ag.translate(ax, ay);
+            ag.rotate(ang);
+            Path2D.Double arrow = new Path2D.Double();
+            arrow.moveTo(12, 0);
+            arrow.lineTo(-8, -8);
+            arrow.lineTo(-4, 0);
+            arrow.lineTo(-8, 8);
+            arrow.closePath();
+            ag.setColor(new Color(160, 255, 170, 210));
+            ag.fill(arrow);
+            ag.dispose();
+            String text = s.name + "  " + Math.round(Math.hypot(s.x - me.x, s.y - me.y) / 100) / 10.0 + " k";
+            FontMetrics fm = g.getFontMetrics();
+            double tx = Math.max(6, Math.min(getWidth() - fm.stringWidth(text) - 6, ax - fm.stringWidth(text) / 2.0
+                    - Math.cos(ang) * 30));
+            double ty = Math.max(14, Math.min(getHeight() - 6, ay - Math.sin(ang) * 24 + 4));
+            g.setColor(new Color(200, 255, 205));
+            g.drawString(text, (float) tx, (float) ty);
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // HUD
+    // ------------------------------------------------------------------------------------------
+
+    private void drawHud(Graphics2D g, GameSnapshot snap) {
+        ShipState me = snap.findShip(session.localPlayerId());
+        if (me != null) {
+            drawPlayerPanel(g, me);
+            drawRegionPanel(g, me);
+            if (showMinimap) {
+                int radius = 92;
+                radar.draw(g, getWidth() - radius - 26, getHeight() - radius - 52, radius, snap, me, waypoint,
+                        this::isTargetDone, time);
+            }
+            if (!me.alive) {
+                drawCentered(g, String.format("VAISSEAU DÉTRUIT — réapparition dans %.1f s", Math.max(0, me.respawnTimer)),
+                        BIG_FONT, new Color(255, 90, 80), getHeight() / 2 - 20);
+            }
+        }
+        drawRegionBanner(g);
+        if (me != null) {
+            int hx = (getWidth() - Hotbar.width()) / 2;
+            hotbar.draw(g, hx, getHeight() - 92, profile, me);
+            drawCaptureBar(g, snap);
+        }
+
+        // Statut en haut à droite
+        g.setFont(SMALL_FONT);
+        FontMetrics fm = g.getFontMetrics();
+        String status = session.statusLine() + ((profile == null || profile.showFps()) ? "   |   " + fps + " FPS" : "");
+        g.setColor(MUTED);
+        g.drawString(status, getWidth() - fm.stringWidth(status) - 14, 20);
+
+        if (session.isOnline()) {
+            drawLeaderboard(g, snap);
+        }
+
+        // Aide des touches en bas
+        String help = bindings.describe(Action.ROTATE_LEFT) + " " + bindings.describe(Action.ROTATE_RIGHT)
+                + " : tourner   " + bindings.describe(Action.THRUST) + " : avancer   "
+                + bindings.describe(Action.BRAKE) + " : freiner   " + bindings.describe(Action.FIRE) + " : tir   "
+                + bindings.describe(Action.TELEPORT) + " : téléport.   1-6 : objets   B : conquérir   Tab : carte   M : radar"
+                + "   Échap : pause"
+                + (session.canControlMatch() ? "   F10 : fin de partie" : "");
+        g.setFont(SMALL_FONT);
+        fm = g.getFontMetrics();
+        g.setColor(new Color(150, 160, 190, 200));
+        g.drawString(help, (getWidth() - fm.stringWidth(help)) / 2, getHeight() - 10);
+    }
+
+    /** Jauge de conquête en haut de l'écran (conquête du joueur local). */
+    private void drawCaptureBar(Graphics2D g, GameSnapshot snap) {
+        for (TerritoryState t : snap.territories()) {
+            if (t.capturerId != session.localPlayerId()) {
+                continue;
+            }
+            ShipState me = snap.findShip(session.localPlayerId());
+            boolean near = me != null && Math.hypot(me.x - t.beaconX, me.y - t.beaconY) <= 700;
+            int w = 420;
+            int x = (getWidth() - w) / 2;
+            int y = 40;
+            panel(g, x, y, w, 54);
+            g.setFont(LABEL_FONT);
+            g.setColor(new Color(255, 215, 60));
+            drawCentered(g, TerritoryRenderer.captureLabel(t), LABEL_FONT, new Color(255, 215, 60), y + 18);
+            g.setColor(new Color(255, 255, 255, 30));
+            g.fill(new RoundRectangle2D.Double(x + 14, y + 26, w - 28, 10, 8, 8));
+            g.setColor(near ? new Color(90, 220, 255) : new Color(255, 120, 80));
+            g.fill(new RoundRectangle2D.Double(x + 14, y + 26, (w - 28) * Math.min(1, t.captureProgress), 10, 8, 8));
+            drawCentered(g, near ? "Tiens la position près de la balise" : "Reviens près de la balise !",
+                    SMALL_FONT, near ? MUTED : new Color(255, 140, 100), y + 50);
+        }
+    }
+
+    private void drawPlayerPanel(Graphics2D g, ShipState me) {
+        int x = 14;
+        int y = 14;
+        int w = 300;
+        int h = 118;
+        panel(g, x, y, w, h);
+        g.setFont(HUD_FONT);
+        g.setColor(CYAN);
+        g.drawString(me.name, x + 12, y + 22);
+        g.setFont(SMALL_FONT);
+        g.setColor(MUTED);
+        String ship = ShipCatalog.get(me.modelId).name() + " · Niveau " + me.level;
+        g.drawString(ship, x + w - 12 - g.getFontMetrics().stringWidth(ship), y + 22);
+
+        // Jauge de PV
+        double barW = w - 24;
+        int by = y + 32;
+        g.setColor(new Color(255, 255, 255, 35));
+        g.fill(new RoundRectangle2D.Double(x + 12, by, barW, 14, 6, 6));
+        g.setColor(hpColor(me));
+        g.fill(new RoundRectangle2D.Double(x + 12, by, barW * hpRatio(me), 14, 6, 6));
+        g.setFont(LABEL_FONT);
+        g.setColor(Color.WHITE);
+        g.drawString("PV " + me.hp + " / " + me.maxHp, x + 18, by + 11);
+
+        g.setFont(HUD_FONT);
+        g.setColor(TEXT);
+        g.drawString("Score " + me.score, x + 12, y + 70);
+        g.setFont(SMALL_FONT);
+        g.setColor(MUTED);
+        String counters = "Rochers " + me.rocks + "   Pirates " + me.pirates
+                + (session.isOnline() ? "   Joueurs " + me.kills : "");
+        g.drawString(counters, x + 120, y + 70);
+
+        int speed = (int) Math.round(Math.hypot(me.vx, me.vy));
+        g.drawString("Vitesse " + speed + " km/s", x + 12, y + 92);
+        if (me.teleportCooldown > 0) {
+            g.setColor(new Color(255, 190, 90));
+            g.drawString(String.format("Téléportation %.1f s", me.teleportCooldown), x + 150, y + 92);
+        } else {
+            g.setColor(new Color(110, 240, 140));
+            g.drawString("Téléportation prête", x + 150, y + 92);
+        }
+        g.setColor(MUTED);
+        g.drawString("Morts " + me.deaths, x + 12, y + 110);
+    }
+
+    private void drawRegionPanel(Graphics2D g, ShipState me) {
+        Region r = regions.regionAt(me.x, me.y);
+        int w = 300;
+        int h = 86;
+        int x = 14;
+        int y = getHeight() - h - 30;
+        panel(g, x, y, w, h);
+        g.setFont(SMALL_FONT);
+        g.setColor(MUTED);
+        g.drawString(r.galaxyName(), x + 12, y + 20);
+        g.setFont(HUD_FONT);
+        g.setColor(TEXT);
+        g.drawString(r.name(), x + 12, y + 40);
+        Color dc = SpaceBackground.difficultyColor(r.difficulty());
+        for (int i = 0; i < 10; i++) {
+            g.setColor(i < r.difficulty() ? dc : new Color(255, 255, 255, 30));
+            g.fill(new RoundRectangle2D.Double(x + 12 + i * 15, y + 50, 12, 8, 3, 3));
+        }
+        g.setFont(LABEL_FONT);
+        g.setColor(dc);
+        String extra = r.isRaid() ? " · RAID x2" : r.kind() == Region.Kind.NEST ? " · nid" : r.pirates() > 0 ? " · pirates" : "";
+        if (r.isRaid()) {
+            g.setColor(new Color(210, 110, 255));
+        }
+        g.drawString(r.difficultyLabel() + extra, x + 170, y + 58);
+        g.setFont(SMALL_FONT);
+        g.setColor(MUTED);
+        double dist = Math.hypot(me.x, me.y) / 1000.0;
+        g.drawString(String.format("Position (%.1f k ; %.1f k)   ·   %.1f k du départ", me.x / 1000, me.y / 1000, dist),
+                x + 12, y + 76);
+    }
+
+    private void drawRegionBanner(Graphics2D g) {
+        if (regionBannerTimer <= 0 || shownRegion == null) {
+            return;
+        }
+        float a = (float) Math.min(1, Math.min(regionBannerTimer, 3.5 - regionBannerTimer + 0.2) * 2);
+        Graphics2D bg = (Graphics2D) g.create();
+        bg.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, Math.max(0, Math.min(1, a))));
+        drawCentered(bg, "— " + shownRegion.galaxyName().toUpperCase() + " —", SMALL_FONT, MUTED, 78);
+        drawCentered(bg, shownRegion.name(), TITLE_FONT, TEXT, 104);
+        drawCentered(bg, "Difficulté " + shownRegion.difficulty() + "/10 · " + shownRegion.difficultyLabel(),
+                HUD_FONT, SpaceBackground.difficultyColor(shownRegion.difficulty()), 126);
+        TerritoryState owned = current == null ? null
+                : current.territoryAt(shownRegion.sectorX(), shownRegion.sectorY());
+        if (owned != null && owned.ownerId != 0) {
+            boolean mine = owned.ownerId == session.localPlayerId();
+            ShipState owner = current.findShip(owned.ownerId);
+            drawCentered(bg, (mine ? "TON TERRITOIRE · niveau " + owned.level + " · " + TerritoryRules.perks(owned.level)
+                    : "Territoire de " + (owner != null ? owner.name : "un autre pilote") + " · niveau " + owned.level),
+                    HUD_FONT, TerritoryRenderer.ownerColor(owned.ownerId, session.localPlayerId()), 148);
+        } else if (shownRegion.isRaid()) {
+            drawCentered(bg, "ZONE DE RAID — " + WorldMap.zoneDetails(shownRegion), HUD_FONT,
+                    new Color(210, 110, 255), 148);
+        } else if (shownRegion.kind() == Region.Kind.NEST) {
+            drawCentered(bg, "Attention : nid de créatures", HUD_FONT, new Color(255, 170, 80), 148);
+        }
+        bg.dispose();
+    }
+
+    private void drawLeaderboard(Graphics2D g, GameSnapshot snap) {
+        List<ShipState> players = new ArrayList<>();
+        for (ShipState s : snap.ships()) {
+            if (!s.bot) {
+                players.add(s);
+            }
+        }
+        players.sort(Comparator.comparingInt((ShipState s) -> s.score).reversed());
+        int w = 300;
+        int rowH = 20;
+        int x = getWidth() - w - 14;
+        int y = 32;
+        int h = 34 + players.size() * rowH;
+        panel(g, x, y, w, h);
+        g.setFont(LABEL_FONT);
+        g.setColor(MUTED);
+        g.drawString("CLASSEMENT", x + 12, y + 18);
+        g.drawString("PV", x + 170, y + 18);
+        g.drawString("SCORE", x + 238, y + 18);
+        int rank = 1;
+        int ry = y + 22;
+        for (ShipState s : players) {
+            boolean me = s.id == session.localPlayerId();
+            if (me) {
+                g.setColor(new Color(90, 220, 255, 45));
+                g.fill(new Rectangle2D.Double(x + 4, ry + 2, w - 8, rowH));
+            }
+            g.setFont(SMALL_FONT);
+            g.setColor(me ? CYAN : TEXT);
+            g.drawString(rank++ + ". " + s.name, x + 12, ry + 16);
+            g.setColor(MUTED);
+            g.drawString(ShipCatalog.get(s.modelId).name(), x + 110, ry + 16);
+            g.setColor(s.alive ? hpColor(s) : new Color(255, 90, 80));
+            g.drawString(s.alive ? s.hp + "/" + s.maxHp : "détruit", x + 170, ry + 16);
+            g.setColor(TEXT);
+            g.drawString(Integer.toString(s.score), x + 238, ry + 16);
+            ry += rowH;
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Écrans superposés
+    // ------------------------------------------------------------------------------------------
+
+    private void drawWaitingRoom(Graphics2D g) {
+        g.setColor(new Color(0, 0, 0, 110));
+        g.fillRect(0, 0, getWidth(), getHeight());
+        if (!session.isOnline()) {
+            drawCentered(g, "Préparation du vaisseau…", TITLE_FONT, TEXT, getHeight() / 2);
+            return;
+        }
+        List<String> players = session.lobbyPlayers();
+        int w = 440;
+        int h = 150 + players.size() * 26;
+        int x = (getWidth() - w) / 2;
+        int y = (getHeight() - h) / 2;
+        panel(g, x, y, w, h);
+        drawCentered(g, "SALLE D'ATTENTE", TITLE_FONT, CYAN, y + 38);
+        g.setFont(SMALL_FONT);
+        g.setColor(MUTED);
+        drawCentered(g, session.statusLine(), SMALL_FONT, MUTED, y + 60);
+        int ry = y + 92;
+        for (String name : players) {
+            drawCentered(g, "●  " + name, HUD_FONT, TEXT, ry);
+            ry += 26;
+        }
+        String hint = session.canControlMatch()
+                ? "Appuie sur ENTRÉE pour lancer la partie"
+                : "En attente du lancement par l'hôte…";
+        float pulse = (float) (0.6 + 0.4 * Math.sin(time * 4));
+        drawCentered(g, hint, HUD_FONT, new Color(110, 240, 140, (int) (255 * pulse)), y + h - 26);
+        drawCentered(g, "Échap : menu pause", SMALL_FONT, MUTED, y + h - 8);
+    }
+
+    private void drawPause(Graphics2D g) {
+        g.setColor(new Color(0, 0, 0, 150));
+        g.fillRect(0, 0, getWidth(), getHeight());
+        int w = 360;
+        int h = 220;
+        int x = (getWidth() - w) / 2;
+        int y = (getHeight() - h) / 2;
+        panel(g, x, y, w, h);
+        drawCentered(g, "PAUSE", BIG_FONT, TEXT, y + 50);
+        if (session.isOnline()) {
+            drawCentered(g, "La partie continue pour les autres joueurs", SMALL_FONT, MUTED, y + 74);
+        }
+        resumeButton.setBounds(x + 40, y + 96, w - 80, 40);
+        quitButton.setBounds(x + 40, y + 148, w - 80, 40);
+        button(g, resumeButton, "Reprendre  (Échap)", true);
+        button(g, quitButton, session.isOnline() ? "Quitter la partie  (Entrée)" : "Menu principal  (Entrée)", false);
+    }
+
+    private void drawRanking(Graphics2D g) {
+        int w = 420;
+        int h = 130 + ranking.size() * 28;
+        int x = (getWidth() - w) / 2;
+        int y = (getHeight() - h) / 2;
+        g.setColor(new Color(0, 0, 0, 120));
+        g.fillRect(0, 0, getWidth(), getHeight());
+        panel(g, x, y, w, h);
+        drawCentered(g, "FIN DE PARTIE", TITLE_FONT, new Color(255, 210, 90), y + 40);
+        int ry = y + 78;
+        int rank = 1;
+        for (TcpLobbyClient.Score s : ranking) {
+            boolean me = s.playerId() == session.localPlayerId();
+            String line = rank + ".  " + s.name() + "   —   " + s.score() + " pts   ·   " + s.kills() + " victoire(s)";
+            drawCentered(g, line, HUD_FONT, rank == 1 ? new Color(255, 210, 90) : me ? CYAN : TEXT, ry);
+            ry += 28;
+            rank++;
+        }
+        drawCentered(g, "Retour en salle d'attente · Échap pour fermer", SMALL_FONT, MUTED, y + h - 16);
+    }
+
+    private void drawToasts(Graphics2D g) {
+        int y = 150;
+        for (Toast t : toasts) {
+            float a = (float) Math.min(1, t.life * 2);
+            g.setFont(HUD_FONT);
+            FontMetrics fm = g.getFontMetrics();
+            int w = fm.stringWidth(t.text) + 40;
+            int x = (getWidth() - w) / 2;
+            Graphics2D tg = (Graphics2D) g.create();
+            tg.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, Math.max(0, Math.min(1, a))));
+            tg.setColor(new Color(20, 60, 30, 220));
+            tg.fill(new RoundRectangle2D.Double(x, y, w, 32, 14, 14));
+            tg.setColor(new Color(110, 240, 140));
+            tg.draw(new RoundRectangle2D.Double(x, y, w, 32, 14, 14));
+            tg.setColor(Color.WHITE);
+            tg.drawString(t.text, x + 20, y + 21);
+            tg.dispose();
+            y += 40;
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Utilitaires de dessin
+    // ------------------------------------------------------------------------------------------
+
+    private boolean onScreen(double x, double y, double margin) {
+        double scale = Math.min(getWidth() / GameConfig.VIEW_WIDTH, getHeight() / GameConfig.VIEW_HEIGHT);
+        double halfW = getWidth() / scale / 2 + margin;
+        double halfH = getHeight() / scale / 2 + margin;
+        return Math.abs(x - camX) <= halfW && Math.abs(y - camY) <= halfH;
+    }
+
+    private static void panel(Graphics2D g, int x, int y, int w, int h) {
+        RoundRectangle2D.Double r = new RoundRectangle2D.Double(x, y, w, h, 14, 14);
+        g.setColor(PANEL_BG);
+        g.fill(r);
+        g.setColor(PANEL_BORDER);
+        g.setStroke(new BasicStroke(1.2f));
+        g.draw(r);
+    }
+
+    private static void button(Graphics2D g, Rectangle r, String text, boolean primary) {
+        RoundRectangle2D.Double shape = new RoundRectangle2D.Double(r.x, r.y, r.width, r.height, 12, 12);
+        g.setColor(primary ? new Color(40, 120, 200, 220) : new Color(255, 255, 255, 30));
+        g.fill(shape);
+        g.setColor(primary ? CYAN : PANEL_BORDER);
+        g.draw(shape);
+        g.setFont(HUD_FONT);
+        FontMetrics fm = g.getFontMetrics();
+        g.setColor(Color.WHITE);
+        g.drawString(text, r.x + (r.width - fm.stringWidth(text)) / 2, r.y + (r.height + fm.getAscent()) / 2 - 3);
+    }
+
+    private void drawCentered(Graphics2D g, String text, Font font, Color color, int baseline) {
+        g.setFont(font);
+        g.setColor(color);
+        FontMetrics fm = g.getFontMetrics();
+        g.drawString(text, (getWidth() - fm.stringWidth(text)) / 2, baseline);
+    }
+
+    private static double hpRatio(ShipState s) {
+        return s.maxHp <= 0 ? 0 : Math.max(0, Math.min(1.0, (double) s.hp / s.maxHp));
+    }
+
+    private static Color hpColor(ShipState s) {
+        double ratio = hpRatio(s);
+        if (ratio > 0.5) {
+            return new Color(70, 210, 90);
+        }
+        return ratio > 0.25 ? new Color(240, 170, 50) : new Color(230, 60, 60);
+    }
+
+    /** Particule d'effet visuel (client uniquement, non synchronisée). */
+    private static final class Particle {
+        double x;
+        double y;
+        double vx;
+        double vy;
+        double life;
+        final Color color;
+        final double size;
+
+        Particle(double x, double y, double vx, double vy, double life, Color color, double size) {
+            this.x = x;
+            this.y = y;
+            this.vx = vx;
+            this.vy = vy;
+            this.life = life;
+            this.color = color;
+            this.size = size;
+        }
+    }
+
+    /** Message temporaire. */
+    private static final class Toast {
+        final String text;
+        double life;
+
+        Toast(String text, double life) {
+            this.text = text;
+            this.life = life;
+        }
+    }
+}
