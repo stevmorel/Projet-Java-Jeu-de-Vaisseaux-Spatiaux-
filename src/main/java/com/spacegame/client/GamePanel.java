@@ -1,6 +1,10 @@
 package com.spacegame.client;
 
+import com.spacegame.client.audio.Sfx;
+import com.spacegame.client.audio.Sound;
 import com.spacegame.client.hud.Hotbar;
+import com.spacegame.client.input.Gamepad;
+import com.spacegame.client.profile.ControlMode;
 import com.spacegame.client.hud.Radar;
 import com.spacegame.client.hud.Waypoint;
 import com.spacegame.client.hud.WorldMap;
@@ -20,6 +24,7 @@ import com.spacegame.model.CreatureState;
 import com.spacegame.model.GameEvent;
 import com.spacegame.model.GameSnapshot;
 import com.spacegame.model.PickupState;
+import com.spacegame.model.PlayerInput;
 import com.spacegame.model.ItemType;
 import com.spacegame.model.PointOfInterest;
 import com.spacegame.model.ProjectileState;
@@ -37,6 +42,8 @@ import javax.swing.Timer;
 import java.awt.AlphaComposite;
 import java.awt.BasicStroke;
 import java.awt.Color;
+import java.awt.Cursor;
+import java.awt.RadialGradientPaint;
 import java.awt.Dimension;
 import java.awt.Font;
 import java.awt.FontMetrics;
@@ -59,6 +66,8 @@ import java.awt.geom.RoundRectangle2D;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -134,6 +143,26 @@ public final class GamePanel extends JPanel {
     /** Caméra 3D de l'image en cours ({@code null} en vue 2D). */
     private Camera3D cam;
     private final double[] proj = new double[3];
+
+    // Commandes : souris et manette
+    private ControlMode controlMode;
+    private final Gamepad pad = Gamepad.shared();
+    private int mouseX = -1;
+    private int mouseY = -1;
+    private boolean mouseFire;
+    private boolean mouseThrust;
+    private double mouseTeleport;
+
+    // Son et effets visuels
+    private Set<Integer> knownProjectiles = new HashSet<>();
+    private boolean projectilesPrimed;
+    private int lastHp = -1;
+    private double alarmTimer;
+    private double trauma;
+    private double shakeX;
+    private double shakeY;
+    private double damageFlash;
+    private final List<Flash> flashes = new ArrayList<>();
     private List<TcpLobbyClient.Score> ranking;
     private double rankingTimer;
     private final Rectangle resumeButton = new Rectangle();
@@ -152,6 +181,7 @@ public final class GamePanel extends JPanel {
         this.bindings = profile != null ? profile.bindings() : new KeyBindings();
         this.showMinimap = profile == null || profile.showMinimap();
         this.render3d = profile == null || profile.render3d();
+        this.controlMode = profile != null ? profile.controlMode() : ControlMode.KEYBOARD;
         this.tracker = profile != null
                 ? new StatsTracker(profile, session.localPlayerId(), session.isOnline(), this::toast)
                 : null;
@@ -165,6 +195,18 @@ public final class GamePanel extends JPanel {
             @Override
             public void mousePressed(MouseEvent e) {
                 requestFocusInWindow();
+                mouseX = e.getX();
+                mouseY = e.getY();
+                if (flyingWithMouse()) {
+                    if (e.getButton() == MouseEvent.BUTTON1) {
+                        mouseFire = true;
+                    } else if (e.getButton() == MouseEvent.BUTTON3) {
+                        mouseThrust = true;
+                    } else if (e.getButton() == MouseEvent.BUTTON2) {
+                        requestCapture();
+                    }
+                    return;
+                }
                 if (worldMap.isOpen() && !paused) {
                     worldMap.mousePressed(e);
                 } else if (paused) {
@@ -180,6 +222,11 @@ public final class GamePanel extends JPanel {
 
             @Override
             public void mouseReleased(MouseEvent e) {
+                if (e.getButton() == MouseEvent.BUTTON1) {
+                    mouseFire = false;
+                } else if (e.getButton() == MouseEvent.BUTTON3) {
+                    mouseThrust = false;
+                }
                 if (worldMap.isOpen() && !paused) {
                     worldMap.mouseReleased(e);
                 }
@@ -187,6 +234,8 @@ public final class GamePanel extends JPanel {
 
             @Override
             public void mouseDragged(MouseEvent e) {
+                mouseX = e.getX();
+                mouseY = e.getY();
                 if (worldMap.isOpen() && !paused) {
                     worldMap.mouseDragged(e);
                 }
@@ -194,6 +243,8 @@ public final class GamePanel extends JPanel {
 
             @Override
             public void mouseMoved(MouseEvent e) {
+                mouseX = e.getX();
+                mouseY = e.getY();
                 if (worldMap.isOpen()) {
                     worldMap.mouseMoved(e);
                 }
@@ -203,6 +254,8 @@ public final class GamePanel extends JPanel {
             public void mouseWheelMoved(MouseWheelEvent e) {
                 if (worldMap.isOpen() && !paused) {
                     worldMap.mouseWheel(e, e.getWheelRotation());
+                } else if (flyingWithMouse()) {
+                    mouseTeleport = 0.15; // molette : téléportation
                 }
             }
         };
@@ -218,11 +271,15 @@ public final class GamePanel extends JPanel {
 
         timer = new Timer(FRAME_MS, this::onFrame);
         timer.start();
+        Sound.music(Sound.Music.GAME);
     }
 
     /** Arrête l'animation et enregistre les statistiques (à appeler quand on quitte l'écran). */
     public void stop() {
         timer.stop();
+        Sound.setThrust(0);
+        Sound.setIntensity(0);
+        Sound.music(Sound.Music.MENU);
         if (tracker != null) {
             tracker.finish();
         }
@@ -230,6 +287,9 @@ public final class GamePanel extends JPanel {
 
     /** Affiche un message temporaire en haut de l'écran (ex. mission accomplie). */
     public void toast(String message) {
+        if (message.startsWith("Mission accomplie") || message.contains("jetons gagnés")) {
+            Sound.play(Sfx.REWARD, 0.8, 0);
+        }
         toasts.add(new Toast(message, 4.5));
     }
 
@@ -379,6 +439,129 @@ public final class GamePanel extends JPanel {
         return profile != null && profile.isTargetDone(RegionMap.currentDay(), targetId);
     }
 
+    // ------------------------------------------------------------------------------------------
+    // Souris et manette
+    // ------------------------------------------------------------------------------------------
+
+    /** Vrai si la souris pilote (mode clavier + souris, en vol, sans menu ni carte). */
+    private boolean flyingWithMouse() {
+        return controlMode == ControlMode.KEYBOARD_MOUSE && flying();
+    }
+
+    private boolean flying() {
+        ShipState me = current == null ? null : current.findShip(session.localPlayerId());
+        return me != null && me.alive && !paused && !worldMap.isOpen() && ranking == null;
+    }
+
+    /** Commandes de la souris ou de la manette pour cette image. */
+    private void updateControls(double dt) {
+        pad.poll(dt);
+        if (pad.hadActivity() && controlMode != ControlMode.GAMEPAD) {
+            setControlMode(ControlMode.GAMEPAD);
+            toast("Manette détectée : pilotage à la manette");
+        }
+        mouseTeleport = Math.max(0, mouseTeleport - dt);
+        ShipState me = current == null ? null : current.findShip(session.localPlayerId());
+        boolean flying = flying();
+        PlayerInput ext = PlayerInput.NONE;
+        if (controlMode == ControlMode.KEYBOARD_MOUSE) {
+            setCursor(Cursor.getPredefinedCursor(flying ? Cursor.CROSSHAIR_CURSOR : Cursor.DEFAULT_CURSOR));
+            if (flying && mouseX >= 0) {
+                double[] w = screenToWorld(mouseX, mouseY);
+                boolean aim = w != null && Math.hypot(w[0] - me.x, w[1] - me.y) > 24;
+                double target = w == null ? me.angle : Math.atan2(w[1] - me.y, w[0] - me.x);
+                ext = steer(me, aim, target, mouseThrust, false, mouseFire, mouseTeleport > 0);
+            }
+        } else if (controlMode == ControlMode.GAMEPAD) {
+            handlePadButtons();
+            if (flying) {
+                boolean aim = Math.hypot(pad.leftX(), pad.leftY()) > 0.35;
+                double target = Math.atan2(pad.leftY(), pad.leftX());
+                ext = steer(me, aim, target, pad.rightTrigger() > 0.25 || pad.held(Gamepad.A),
+                        pad.leftTrigger() > 0.25, pad.held(Gamepad.RB) || pad.held(Gamepad.X), pad.held(Gamepad.B));
+            }
+        }
+        if (!flying) {
+            mouseFire = false;
+            mouseThrust = false;
+        }
+        input.setExternal(ext);
+    }
+
+    /** Tourne le vaisseau vers l'angle visé (le clavier garde la priorité s'il est utilisé). */
+    private PlayerInput steer(ShipState me, boolean aim, double target, boolean thrust, boolean brake, boolean fire,
+                              boolean teleport) {
+        boolean left = false;
+        boolean right = false;
+        if (aim && !input.keyboardSteering()) {
+            double delta = Math.atan2(Math.sin(target - me.angle), Math.cos(target - me.angle));
+            double dead = session.isOnline() ? 0.16 : 0.07;
+            left = delta < -dead;
+            right = delta > dead;
+        }
+        return new PlayerInput(left, right, thrust, brake, fire, teleport);
+    }
+
+    /** Boutons « une pression » de la manette : objets, carte, pause, conquête, vue. */
+    private void handlePadButtons() {
+        if (pad.pressed(Gamepad.START)) {
+            onOtherKey(KeyEvent.VK_ESCAPE);
+        }
+        if (paused) {
+            if (pad.pressed(Gamepad.A)) {
+                setPausedState(false);
+            } else if (pad.pressed(Gamepad.BACK)) {
+                requestExit();
+            }
+            return;
+        }
+        if (ranking != null && pad.pressed(Gamepad.A)) {
+            ranking = null;
+        }
+        if (pad.pressed(Gamepad.BACK) && current != null) {
+            toggleMap();
+        }
+        if (worldMap.isOpen()) {
+            if (pad.pressed(Gamepad.B)) {
+                toggleMap();
+            }
+            return;
+        }
+        int[] itemButtons = {Gamepad.DPAD_UP, Gamepad.DPAD_RIGHT, Gamepad.DPAD_DOWN, Gamepad.DPAD_LEFT, Gamepad.LB,
+                Gamepad.Y};
+        for (int i = 0; i < itemButtons.length; i++) {
+            if (pad.pressed(itemButtons[i])) {
+                useItem(ItemType.of(i));
+            }
+        }
+        if (pad.pressed(Gamepad.RIGHT_THUMB)) {
+            requestCapture();
+        }
+        if (pad.pressed(Gamepad.LEFT_THUMB)) {
+            onOtherKey(KeyEvent.VK_V);
+        }
+    }
+
+    private void setControlMode(ControlMode mode) {
+        controlMode = mode;
+        if (mode != ControlMode.KEYBOARD_MOUSE) {
+            setCursor(Cursor.getDefaultCursor());
+        }
+        if (profile != null) {
+            profile.setControlMode(mode);
+        }
+    }
+
+    /** Point du plan de jeu sous un pixel de l'écran. */
+    private double[] screenToWorld(double sx, double sy) {
+        if (render3d && cam != null) {
+            double[] out = new double[2];
+            return cam.unproject(sx, sy, 0, out) ? out : null;
+        }
+        double scale = Math.min(getWidth() / GameConfig.VIEW_WIDTH, getHeight() / GameConfig.VIEW_HEIGHT);
+        return new double[]{camX + (sx - getWidth() / 2.0) / scale, camY + (sy - getHeight() / 2.0) / scale};
+    }
+
     private void requestExit() {
         if (listener != null) {
             listener.onExitRequested();
@@ -398,6 +581,8 @@ public final class GamePanel extends JPanel {
 
         GameSnapshot snapshot = session.snapshot();
         current = snapshot;
+        updateControls(dt);
+        updateAudioAndEffects(snapshot, dt);
         if (tracker != null) {
             tracker.observe(snapshot);
         }
@@ -481,6 +666,7 @@ public final class GamePanel extends JPanel {
                 continue;
             }
             maxId = Math.max(maxId, e.id());
+            eventSound(e);
             switch (e.type()) {
                 case ASTEROID_BURST -> spawnBurst(e.x(), e.y(), 14 + (int) (e.size() * 0.8),
                         70 + e.size() * 4, new Color(255, 170, 60), new Color(150, 140, 130), 3.2);
@@ -548,6 +734,245 @@ public final class GamePanel extends JPanel {
         lastEventId = maxId;
     }
 
+    // ------------------------------------------------------------------------------------------
+    // Son et effets visuels
+    // ------------------------------------------------------------------------------------------
+
+    /** Flash lumineux bref (explosion, tir, téléportation). */
+    private static final class Flash {
+        final double x;
+        final double y;
+        final double radius;
+        final Color color;
+        final double duration;
+        double life;
+
+        Flash(double x, double y, double radius, Color color, double duration) {
+            this.x = x;
+            this.y = y;
+            this.radius = radius;
+            this.color = color;
+            this.duration = duration;
+            this.life = duration;
+        }
+    }
+
+    private void flash(double x, double y, double radius, Color color, double duration) {
+        if (flashes.size() < 80) {
+            flashes.add(new Flash(x, y, radius, color, duration));
+        }
+    }
+
+    /** Position de l'auditeur (le vaisseau du joueur, sinon la caméra). */
+    private double[] listener() {
+        ShipState me = current == null ? null : current.findShip(session.localPlayerId());
+        return me != null ? new double[]{me.x, me.y} : new double[]{camX, camY};
+    }
+
+    /** Secousse de l'écran, plus forte près du joueur. */
+    private void shakeFrom(double x, double y, double strength) {
+        double[] l = listener();
+        double d = Math.hypot(x - l[0], y - l[1]);
+        double k = Math.max(0, 1 - d / 900);
+        trauma = Math.min(1, trauma + strength * k);
+        if (k > 0.3 && strength >= 0.3) {
+            pad.rumble(0.8 * k, 0.5 * k, 0.35);
+        }
+    }
+
+    /** Son et flash associés à un événement du monde. */
+    private void eventSound(GameEvent e) {
+        double[] l = listener();
+        int me = session.localPlayerId();
+        switch (e.type()) {
+            case ASTEROID_BURST -> {
+                Sound.playAt(Sfx.EXPLOSION_SMALL, e.x(), e.y(), l[0], l[1], 0.45 + Math.min(0.4, e.size() / 120));
+                flash(e.x(), e.y(), e.size() * 1.6 + 20, new Color(255, 170, 70), 0.22);
+                shakeFrom(e.x(), e.y(), 0.12);
+            }
+            case SHIP_DESTROYED -> {
+                Sound.playAt(Sfx.EXPLOSION_BIG, e.x(), e.y(), l[0], l[1], 1);
+                flash(e.x(), e.y(), 190, new Color(255, 120, 60), 0.45);
+                shakeFrom(e.x(), e.y(), 0.6);
+            }
+            case TELEPORT -> {
+                Sound.playAt(Sfx.TELEPORT, e.x(), e.y(), l[0], l[1], e.actor() == me ? 0.8 : 0.5);
+                flash(e.x(), e.y(), 80, new Color(110, 230, 255), 0.3);
+            }
+            case SHIP_HIT -> Sound.playAt(Sfx.HIT, e.x(), e.y(), l[0], l[1], 0.4);
+            case CREATURE_KILLED -> {
+                boolean big = e.tag() >= ThreatClass.B.ordinal();
+                Sound.playAt(big ? Sfx.EXPLOSION_BIG : Sfx.EXPLOSION_SMALL, e.x(), e.y(), l[0], l[1], 0.8);
+                flash(e.x(), e.y(), 60 + e.size() * 2, CreatureRenderer.classColor(ThreatClass.of(e.tag())), 0.35);
+                shakeFrom(e.x(), e.y(), big ? 0.45 : 0.15);
+            }
+            case BOUNTY_KILLED -> {
+                Sound.playAt(Sfx.EXPLOSION_BIG, e.x(), e.y(), l[0], l[1], 1);
+                if (e.actor() == me) {
+                    Sound.play(Sfx.REWARD, 0.9, 0);
+                }
+                flash(e.x(), e.y(), 260, new Color(255, 210, 60), 0.5);
+                shakeFrom(e.x(), e.y(), 0.7);
+            }
+            case RELIC_COLLECTED -> {
+                if (e.actor() == me) {
+                    Sound.play(Sfx.REWARD, 0.9, 0);
+                }
+                flash(e.x(), e.y(), 120, new Color(80, 230, 255), 0.4);
+            }
+            case ITEM_USED -> {
+                ItemType item = ItemType.of(e.tag());
+                if (item == null) {
+                    return;
+                }
+                Sfx sfx = switch (item) {
+                    case REPAIR_KIT, NANO_REPAIR -> Sfx.REPAIR;
+                    case SHIELD -> Sfx.SHIELD;
+                    case OVERDRIVE, AFTERBURNER -> Sfx.BOOST;
+                    case SHOCKWAVE -> Sfx.SHOCKWAVE;
+                };
+                Sound.playAt(sfx, e.x(), e.y(), l[0], l[1], e.actor() == me ? 0.9 : 0.5);
+                if (item == ItemType.SHOCKWAVE) {
+                    flash(e.x(), e.y(), e.size(), new Color(item.color), 0.4);
+                    shakeFrom(e.x(), e.y(), 0.55);
+                }
+            }
+            case HEAL_PICKED -> Sound.playAt(Sfx.HEAL, e.x(), e.y(), l[0], l[1], e.actor() == me ? 0.8 : 0.35);
+            case CAPTURE_STARTED -> Sound.playAt(Sfx.CAPTURE_START, e.x(), e.y(), l[0], l[1], 0.8);
+            case CAPTURE_DONE -> {
+                Sound.play(Sfx.CAPTURE_DONE, e.actor() == me ? 1 : 0.4, 0);
+                flash(e.x(), e.y(), 300, new Color(255, 215, 60), 0.6);
+            }
+            case CAPTURE_FAILED -> {
+                if (e.actor() == me) {
+                    Sound.play(Sfx.FAIL, 0.8, 0);
+                }
+            }
+            case REFUSED -> {
+                if (e.actor() == me) {
+                    Sound.play(Sfx.FAIL, 0.5, 0);
+                }
+            }
+            default -> {
+            }
+        }
+    }
+
+    /** Tirs (nouveaux projectiles), dégâts reçus, alarme, réacteur, intensité de la musique, secousses. */
+    private void updateAudioAndEffects(GameSnapshot snap, double dt) {
+        trauma = Math.max(0, trauma - dt * 1.5);
+        double amp = trauma * trauma * 16;
+        shakeX = amp * (Math.sin(time * 47) * 0.6 + Math.sin(time * 83) * 0.4);
+        shakeY = amp * (Math.sin(time * 53 + 1) * 0.6 + Math.sin(time * 71 + 2) * 0.4);
+        damageFlash = Math.max(0, damageFlash - dt * 2.2);
+        Iterator<Flash> it = flashes.iterator();
+        while (it.hasNext()) {
+            Flash f = it.next();
+            f.life -= dt;
+            if (f.life <= 0) {
+                it.remove();
+            }
+        }
+        if (snap == null) {
+            Sound.setThrust(0);
+            return;
+        }
+        double[] l = listener();
+        int meId = session.localPlayerId();
+
+        // Nouveaux projectiles : bruit de tir et éclair de bouche
+        Set<Integer> seen = new HashSet<>();
+        for (ProjectileState p : snap.projectiles()) {
+            seen.add(p.id);
+            if (projectilesPrimed && !knownProjectiles.contains(p.id)) {
+                Sfx sfx = p.ownerId < 0 ? Sfx.SHOT_CREATURE : p.hostile ? Sfx.SHOT_ENEMY : Sfx.SHOT_PLAYER;
+                double vol = p.ownerId == meId ? 0.55 : 0.4;
+                Sound.playAt(sfx, p.x, p.y, l[0], l[1], vol);
+                Color c = p.ownerId < 0 ? new Color(200, 140, 255) : p.hostile ? new Color(255, 100, 70)
+                        : new Color(255, 240, 150);
+                flash(p.x, p.y, 22, c, 0.09);
+            }
+        }
+        knownProjectiles = seen;
+        projectilesPrimed = true;
+
+        ShipState me = snap.findShip(meId);
+        if (me != null && me.alive) {
+            if (lastHp >= 0 && me.hp < lastHp) {
+                double ratio = (lastHp - me.hp) / (double) Math.max(1, me.maxHp);
+                Sound.play(Sfx.HURT, Math.min(1, 0.45 + ratio * 3), 0);
+                trauma = Math.min(1, trauma + 0.2 + ratio * 2);
+                damageFlash = 1;
+                pad.rumble(0.5 + ratio * 2, 0.7, 0.25);
+            }
+            lastHp = me.hp;
+            if (me.hp < me.maxHp * 0.25) {
+                alarmTimer -= dt;
+                if (alarmTimer <= 0) {
+                    Sound.play(Sfx.ALARM, 0.3, 0);
+                    alarmTimer = 1.8;
+                }
+            } else {
+                alarmTimer = 0;
+            }
+            Sound.setThrust(me.thrusting && !paused ? 1 : 0);
+        } else {
+            lastHp = -1;
+            Sound.setThrust(0);
+        }
+
+        // Intensité du combat : ennemis proches
+        double danger = 0;
+        for (CreatureState c : snap.creatures()) {
+            if (Math.hypot(c.x - l[0], c.y - l[1]) < 1100) {
+                danger += 0.2 + 0.1 * c.threat.ordinal();
+            }
+        }
+        for (ShipState s : snap.ships()) {
+            if (s.alive && s.id != meId && Math.hypot(s.x - l[0], s.y - l[1]) < 1100) {
+                danger += s.bot ? 0.35 : 0.5;
+            }
+        }
+        Sound.setIntensity(paused ? 0 : Math.min(1, danger));
+    }
+
+    /** Flashs lumineux des explosions et des tirs. */
+    private void drawFlashes(Graphics2D g) {
+        for (Flash f : flashes) {
+            double k = f.life / f.duration;
+            int alpha = (int) (220 * k);
+            double r = f.radius * (1.25 - 0.25 * k);
+            if (cam != null) {
+                scene.glow(g, cam, f.x, f.y, 0, r, f.color, alpha);
+            } else {
+                g.setPaint(new RadialGradientPaint((float) f.x, (float) f.y, (float) r, new float[]{0f, 0.35f, 1f},
+                        new Color[]{new Color(255, 255, 255, alpha),
+                                new Color(f.color.getRed(), f.color.getGreen(), f.color.getBlue(), alpha * 3 / 4),
+                                new Color(f.color.getRed(), f.color.getGreen(), f.color.getBlue(), 0)}));
+                g.fill(new Ellipse2D.Double(f.x - r, f.y - r, r * 2, r * 2));
+            }
+        }
+    }
+
+    /** Bords de l'écran rouges : dégâts reçus (flash) et PV bas (pulsation). */
+    private void drawDamageVignette(Graphics2D g, GameSnapshot snap) {
+        ShipState me = snap.findShip(session.localPlayerId());
+        double low = 0;
+        if (me != null && me.alive && me.hp < me.maxHp * 0.25) {
+            low = 0.35 + 0.25 * Math.sin(time * 6);
+        }
+        double k = Math.max(damageFlash * 0.8, low);
+        if (k <= 0.01) {
+            return;
+        }
+        float w = getWidth();
+        float h = getHeight();
+        float r = (float) Math.hypot(w, h) / 2;
+        g.setPaint(new RadialGradientPaint(w / 2, h / 2, r, new float[]{0.55f, 1f},
+                new Color[]{new Color(255, 30, 30, 0), new Color(255, 30, 30, (int) (170 * Math.min(1, k)))}));
+        g.fillRect(0, 0, getWidth(), getHeight());
+    }
+
     /** Anneau de particules qui s'étend (onde de choc, balise). */
     private void spawnRing(double x, double y, double radius, Color color) {
         int n = 48;
@@ -609,6 +1034,8 @@ public final class GamePanel extends JPanel {
             g2.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_SPEED);
 
             GameSnapshot snap = current;
+            camX += shakeX;
+            camY += shakeY;
             double scale = Math.min(getWidth() / GameConfig.VIEW_WIDTH, getHeight() / GameConfig.VIEW_HEIGHT);
             double viewW = getWidth() / scale;
             double viewH = getHeight() / scale;
@@ -633,11 +1060,15 @@ public final class GamePanel extends JPanel {
             }
             if (cam == null) {
                 drawParticles(world);
+                drawFlashes(world);
                 drawWaypointBeacon(world);
                 world.dispose();
             }
+            camX -= shakeX;
+            camY -= shakeY;
 
             if (snap != null) {
+                drawDamageVignette(g2, snap);
                 drawOffscreenMarkers(g2, snap, scale);
                 drawWaypointArrow(g2, snap, scale);
                 drawHud(g2, snap);
@@ -1013,7 +1444,13 @@ public final class GamePanel extends JPanel {
         }
 
         // Aide des touches en bas
-        String help = bindings.describe(Action.ROTATE_LEFT) + " " + bindings.describe(Action.ROTATE_RIGHT)
+        String help = controlMode == ControlMode.GAMEPAD
+                ? "Manette :  stick gauche : diriger   RT / A : avancer   LT : freiner   RB / X : tir   B : téléport.   "
+                + "Croix + LB + Y : objets   R3 : conquérir   L3 : vue 2D/3D   View : carte   Menu : pause"
+                : controlMode == ControlMode.KEYBOARD_MOUSE
+                ? "Souris : viser   clic gauche : tir   clic droit : avancer   molette : téléport.   clic molette : conquérir"
+                + "   |   " + bindings.describe(Action.THRUST) + " : avancer   1-6 : objets   Tab : carte   Échap : pause"
+                : bindings.describe(Action.ROTATE_LEFT) + " " + bindings.describe(Action.ROTATE_RIGHT)
                 + " : tourner   " + bindings.describe(Action.THRUST) + " : avancer   "
                 + bindings.describe(Action.BRAKE) + " : freiner   " + bindings.describe(Action.FIRE) + " : tir   "
                 + bindings.describe(Action.TELEPORT) + " : téléport.   1-6 : objets   B : conquérir   Tab : carte   M : radar   V : vue 2D/3D"
@@ -1388,6 +1825,7 @@ public final class GamePanel extends JPanel {
         }
         drawProjectiles(g, snap);
         drawParticles3D(g);
+        drawFlashes(g);
 
         // Textes à l'écran (taille fixe), au-dessus des objets
         for (CreatureState c : snap.creatures()) {

@@ -2,6 +2,10 @@ package com.spacegame.client.ui;
 
 import com.spacegame.client.GameApp;
 import com.spacegame.client.profile.Action;
+import com.spacegame.client.audio.Sfx;
+import com.spacegame.client.audio.Sound;
+import com.spacegame.client.input.Gamepad;
+import com.spacegame.client.profile.ControlMode;
 import com.spacegame.client.profile.KeyBindings;
 import com.spacegame.client.profile.PlayerProfile;
 
@@ -12,6 +16,7 @@ import javax.swing.JCheckBox;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
+import javax.swing.JSlider;
 import javax.swing.JTextField;
 import java.awt.Component;
 import java.awt.Dimension;
@@ -44,6 +49,12 @@ public final class OptionsScreen extends Screen {
     private final JLabel message = UiKit.label(" ", UiKit.BODY_BOLD, UiKit.GREEN);
 
     private KeyEventDispatcher capture;
+    private final Map<ControlMode, UiKit.NeonButton> modeButtons = new EnumMap<>(ControlMode.class);
+    private final JLabel modeHelp = UiKit.label(" ", UiKit.SMALL, UiKit.MUTED);
+    private ControlMode selectedMode = ControlMode.KEYBOARD;
+    private final JSlider[] volumeSliders = new JSlider[3];
+    private final JLabel[] volumeLabels = new JLabel[3];
+    private static final String[] VOLUME_NAMES = {"Volume général", "Musique", "Effets sonores"};
 
     public OptionsScreen(GameApp app) {
         super(app, "Options", true);
@@ -57,7 +68,23 @@ public final class OptionsScreen extends Screen {
         // --- Colonne commandes ---
         JPanel keys = card();
         keys.add(section("Commandes"));
-        keys.add(UiKit.label("Clique sur une touche puis appuie sur la nouvelle touche.", UiKit.SMALL, UiKit.MUTED));
+        JPanel modes = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        modes.setOpaque(false);
+        modes.setAlignmentX(Component.LEFT_ALIGNMENT);
+        for (ControlMode m : ControlMode.values()) {
+            UiKit.NeonButton b = UiKit.button(m.label, false);
+            b.setPreferredSize(new Dimension(180, 38));
+            b.addActionListener(e -> selectMode(m));
+            modeButtons.put(m, b);
+            modes.add(b);
+            modes.add(Box.createHorizontalStrut(8));
+        }
+        keys.add(modes);
+        keys.add(Box.createVerticalStrut(6));
+        keys.add(modeHelp);
+        keys.add(Box.createVerticalStrut(12));
+        keys.add(UiKit.label("Touches du clavier (toujours actives) : clique sur une touche puis appuie sur la nouvelle.",
+                UiKit.SMALL, UiKit.MUTED));
         keys.add(Box.createVerticalStrut(12));
         JPanel grid = new JPanel(new GridBagLayout());
         grid.setOpaque(false);
@@ -90,7 +117,7 @@ public final class OptionsScreen extends Screen {
         grid.setAlignmentX(Component.LEFT_ALIGNMENT);
         keys.add(grid);
         keys.add(Box.createVerticalStrut(8));
-        keys.add(UiKit.label("Touches fixes : Échap (pause), 1-6 (objets), B (conquête), Tab (carte), M (radar), F10 (hôte : fin)",
+        keys.add(UiKit.label("Touches fixes : Échap (pause), 1-6 (objets), B (conquête), Tab (carte), M (radar), V (vue 3D), F10 (hôte : fin)",
                 UiKit.SMALL, UiKit.MUTED));
         keys.add(Box.createVerticalStrut(10));
         UiKit.NeonButton reset = UiKit.button("Touches par défaut", false);
@@ -118,6 +145,29 @@ public final class OptionsScreen extends Screen {
         right.add(render3d);
         right.add(minimap);
         right.add(fps);
+        right.add(Box.createVerticalStrut(16));
+        right.add(section("Son"));
+        int[] defaults = {80, 60, 80};
+        for (int i = 0; i < 3; i++) {
+            final int idx = i;
+            volumeLabels[i] = UiKit.label(" ", UiKit.SMALL, UiKit.MUTED);
+            volumeLabels[i].setAlignmentX(Component.LEFT_ALIGNMENT);
+            JSlider slider = new JSlider(0, 100, defaults[i]);
+            slider.setOpaque(false);
+            slider.setFocusable(false);
+            slider.setAlignmentX(Component.LEFT_ALIGNMENT);
+            slider.setMaximumSize(new Dimension(300, 26));
+            slider.addChangeListener(e -> {
+                updateVolumeLabel(idx);
+                applyVolumes();
+                if (!slider.getValueIsAdjusting() && idx != 1) {
+                    Sound.play(idx == 2 ? Sfx.SHOT_PLAYER : Sfx.UI_CLICK, 0.8, 0);
+                }
+            });
+            volumeSliders[i] = slider;
+            right.add(volumeLabels[i]);
+            right.add(slider);
+        }
         right.add(Box.createVerticalStrut(26));
         UiKit.NeonButton save = UiKit.button("Enregistrer", true);
         save.addActionListener(e -> save());
@@ -144,6 +194,13 @@ public final class OptionsScreen extends Screen {
         fps.setSelected(p.showFps());
         message.setText(" ");
         refreshKeys();
+        int[] v = p.volumes();
+        for (int i = 0; i < 3; i++) {
+            volumeSliders[i].setValue(v[i]);
+            updateVolumeLabel(i);
+        }
+        Gamepad.shared().poll(0);
+        selectMode(p.controlMode());
     }
 
     @Override
@@ -160,10 +217,39 @@ public final class OptionsScreen extends Screen {
         p.setShowMinimap(minimap.isSelected());
         p.setRender3d(render3d.isSelected());
         p.setShowFps(fps.isSelected());
+        p.setControlMode(selectedMode);
+        p.setVolumes(volumeSliders[0].getValue(), volumeSliders[1].getValue(), volumeSliders[2].getValue());
         p.save();
         app.applyDisplaySettings();
         message.setForeground(UiKit.GREEN);
         message.setText("Réglages enregistrés ✓");
+    }
+
+    private void selectMode(ControlMode mode) {
+        selectedMode = mode;
+        for (Map.Entry<ControlMode, UiKit.NeonButton> e : modeButtons.entrySet()) {
+            e.getValue().setAccent(e.getKey() == mode ? UiKit.GOLD : UiKit.CYAN);
+            e.getValue().setText((e.getKey() == mode ? "✓ " : "") + e.getKey().label);
+        }
+        modeHelp.setText(switch (mode) {
+            case KEYBOARD -> "Flèches ou ZQSD pour piloter, Espace pour tirer.";
+            case KEYBOARD_MOUSE -> "Le vaisseau vise la souris · clic gauche : tir · clic droit : avancer · molette : téléport.";
+            case GAMEPAD -> Gamepad.shared().status() + " · stick gauche : diriger · RT : avancer · RB : tir · B : téléport.";
+        });
+        modeHelp.setForeground(mode == ControlMode.GAMEPAD && !Gamepad.shared().connected() ? UiKit.GOLD : UiKit.MUTED);
+    }
+
+    private void updateVolumeLabel(int i) {
+        volumeLabels[i].setText(VOLUME_NAMES[i] + " : " + volumeSliders[i].getValue() + " %");
+    }
+
+    /** Les volumes s'appliquent tout de suite pour qu'on entende le réglage. */
+    private void applyVolumes() {
+        if (volumeSliders[2] == null) {
+            return;
+        }
+        Sound.setVolumes(volumeSliders[0].getValue() / 100.0, volumeSliders[1].getValue() / 100.0,
+                volumeSliders[2].getValue() / 100.0);
     }
 
     private void refreshKeys() {

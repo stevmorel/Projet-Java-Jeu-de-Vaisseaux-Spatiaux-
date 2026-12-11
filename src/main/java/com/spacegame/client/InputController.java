@@ -29,6 +29,8 @@ public final class InputController extends KeyAdapter implements FocusListener {
     private final Set<Action> active = EnumSet.noneOf(Action.class);
     private boolean enabled = true;
     private PlayerInput lastPublished = PlayerInput.NONE;
+    /** Commandes venant de la souris ou de la manette, ajoutées à celles du clavier. */
+    private PlayerInput external = PlayerInput.NONE;
 
     /**
      * @param bindings  touches du joueur
@@ -58,9 +60,22 @@ public final class InputController extends KeyAdapter implements FocusListener {
 
     /** Commandes actuellement actives. */
     public synchronized PlayerInput current() {
-        return new PlayerInput(active.contains(Action.ROTATE_LEFT), active.contains(Action.ROTATE_RIGHT),
-                active.contains(Action.THRUST), active.contains(Action.BRAKE), active.contains(Action.FIRE),
-                active.contains(Action.TELEPORT));
+        PlayerInput e = enabled ? external : PlayerInput.NONE;
+        return new PlayerInput(active.contains(Action.ROTATE_LEFT) || e.rotateLeft(),
+                active.contains(Action.ROTATE_RIGHT) || e.rotateRight(),
+                active.contains(Action.THRUST) || e.thrust(), active.contains(Action.BRAKE) || e.brake(),
+                active.contains(Action.FIRE) || e.fire(), active.contains(Action.TELEPORT) || e.teleport());
+    }
+
+    /** Commandes de la souris ou de la manette pour cette image (fusionnées avec le clavier). */
+    public synchronized void setExternal(PlayerInput value) {
+        external = value == null ? PlayerInput.NONE : value;
+        publishIfChanged();
+    }
+
+    /** Vrai si une touche de rotation du clavier est enfoncée (elle a priorité sur la visée). */
+    public synchronized boolean keyboardSteering() {
+        return active.contains(Action.ROTATE_LEFT) || active.contains(Action.ROTATE_RIGHT);
     }
 
     @Override

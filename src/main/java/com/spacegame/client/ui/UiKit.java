@@ -99,6 +99,7 @@ public final class UiKit {
         NeonButton(String text, boolean primary) {
             super(text);
             this.primary = primary;
+            addActionListener(e -> com.spacegame.client.audio.Sound.play(com.spacegame.client.audio.Sfx.UI_CLICK, 0.6, 0));
             setFont(primary ? H2 : BODY_BOLD);
             setForeground(Color.WHITE);
             setContentAreaFilled(false);
@@ -111,6 +112,9 @@ public final class UiKit {
                 @Override
                 public void mouseEntered(MouseEvent e) {
                     hover = true;
+                    if (isEnabled()) {
+                        com.spacegame.client.audio.Sound.play(com.spacegame.client.audio.Sfx.UI_HOVER, 0.25, 0);
+                    }
                     repaint();
                 }
 

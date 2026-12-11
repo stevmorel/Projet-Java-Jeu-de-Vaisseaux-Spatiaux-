@@ -56,6 +56,7 @@ public final class SelfTest {
         creatureTests();
         supportTests();
         render3dTests();
+        audioAndControlTests();
         profileTests();
         networkTests();
         System.out.println();
@@ -353,6 +354,42 @@ public final class SelfTest {
             }
         }
         return n;
+    }
+
+    /** Son généré, manette (XInput par l'API Foreign Function) et réglages de commande du profil. */
+    private static void audioAndControlTests() {
+        double menu = com.spacegame.client.audio.Sound.renderTestLevel(com.spacegame.client.audio.Sound.Music.MENU, 4);
+        double game = com.spacegame.client.audio.Sound.renderTestLevel(com.spacegame.client.audio.Sound.Music.GAME, 4);
+        double boom = com.spacegame.client.audio.Sound.renderTestLevel(com.spacegame.client.audio.Sound.Music.NONE, 1,
+                com.spacegame.client.audio.Sfx.EXPLOSION_BIG, com.spacegame.client.audio.Sfx.SHOT_PLAYER);
+        check(menu > 0.01 && game > 0.01 && boom > 0.02 && menu < 0.9 && game < 0.9,
+                "Son : musiques du menu et du jeu et effets synthétisés sans saturer");
+        long pid = com.spacegame.client.input.Gamepad.nativeSelfTest();
+        boolean ffm = Runtime.version().feature() >= 21;
+        check(!ffm || pid == ProcessHandle.current().pid(),
+                "Manette : appel de fonctions natives du système en Java pur (" + (ffm ? "pid " + pid : "Java < 21 : ignoré") + ")");
+        try {
+            java.nio.file.Path tmp = java.nio.file.Files.createTempFile("profil", ".properties");
+            java.nio.file.Files.delete(tmp);
+            String previous = System.getProperty("spacegame.profile");
+            System.setProperty("spacegame.profile", tmp.toString());
+            PlayerProfile p = PlayerProfile.load();
+            p.setControlMode(com.spacegame.client.profile.ControlMode.GAMEPAD);
+            p.setVolumes(10, 20, 130);
+            p.save();
+            PlayerProfile back = PlayerProfile.load();
+            if (previous == null) {
+                System.clearProperty("spacegame.profile");
+            } else {
+                System.setProperty("spacegame.profile", previous);
+            }
+            int[] v = back.volumes();
+            check(back.controlMode() == com.spacegame.client.profile.ControlMode.GAMEPAD && v[0] == 10 && v[1] == 20
+                    && v[2] == 100, "Profil : mode de commande et volumes enregistrés");
+            java.nio.file.Files.deleteIfExists(tmp);
+        } catch (java.io.IOException e) {
+            check(false, "Profil : mode de commande et volumes enregistrés (" + e.getMessage() + ")");
+        }
     }
 
     /** Moteur 3D : projection de la caméra et construction des modèles (sans fenêtre). */

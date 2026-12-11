@@ -1,5 +1,6 @@
 package com.spacegame.client;
 
+import com.spacegame.client.audio.Sound;
 import com.spacegame.client.profile.PlayerProfile;
 import com.spacegame.client.ui.GarageScreen;
 import com.spacegame.client.ui.HelpScreen;
@@ -62,6 +63,8 @@ public final class GameApp implements NetworkSession.Callbacks {
     public void start() {
         window.setVisible(true);
         applyDisplaySettings();
+        Sound.init();
+        Sound.music(Sound.Music.MENU);
     }
 
     public PlayerProfile profile() {
@@ -109,6 +112,7 @@ public final class GameApp implements NetworkSession.Callbacks {
     }
 
     private void show(Screen screen) {
+        Sound.music(Sound.Music.MENU);
         screen.onShow();
         window.setContent(screen);
     }
@@ -116,6 +120,8 @@ public final class GameApp implements NetworkSession.Callbacks {
     /** Applique le plein écran choisi dans les options. */
     public void applyDisplaySettings() {
         window.setFullscreen(profile.fullscreen());
+        int[] v = profile.volumes();
+        Sound.setVolumes(v[0] / 100.0, v[1] / 100.0, v[2] / 100.0);
     }
 
     public void quit() {

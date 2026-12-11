@@ -186,6 +186,25 @@ public final class Camera3D {
     }
 
     /**
+     * Point du plan de hauteur {@code z} vu à la position (sx, sy) de l'écran (visée à la souris).
+     *
+     * @return {@code false} si ce pixel regarde au-dessus de l'horizon
+     */
+    public boolean unproject(double sx, double sy, double z, double[] out) {
+        double rx = (sx - cx) / focal;
+        double ru = -(sy - cy) / focal;
+        double dy = fy + uy * ru;
+        double dz = fz + uz * ru;
+        if (dz > -1e-4) {
+            return false;
+        }
+        double t = (z - ez) / dz;
+        out[0] = ex + rx * t;
+        out[1] = ey + dy * t;
+        return true;
+    }
+
+    /**
      * Zone du plan de hauteur {@code z} vue par la caméra : {minX, minY, maxX, maxY}.
      */
     public double[] planeBounds(double z) {

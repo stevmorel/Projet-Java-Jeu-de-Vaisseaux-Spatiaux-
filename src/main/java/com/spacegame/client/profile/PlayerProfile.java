@@ -48,6 +48,10 @@ public final class PlayerProfile {
     private boolean fullscreen;
     private boolean showMinimap = true;
     private boolean render3d = true;
+    private ControlMode controlMode = ControlMode.KEYBOARD;
+    private int masterVolume = 80;
+    private int musicVolume = 60;
+    private int sfxVolume = 80;
     private boolean showFps;
     private String lastHost = "localhost";
     private int lastPort = 5000;
@@ -115,6 +119,10 @@ public final class PlayerProfile {
         p.setProperty("fullscreen", Boolean.toString(fullscreen));
         p.setProperty("minimap", Boolean.toString(showMinimap));
         p.setProperty("render3d", Boolean.toString(render3d));
+        p.setProperty("controls", controlMode.name());
+        p.setProperty("volumeMaster", Integer.toString(masterVolume));
+        p.setProperty("volumeMusic", Integer.toString(musicVolume));
+        p.setProperty("volumeSfx", Integer.toString(sfxVolume));
         p.setProperty("fps", Boolean.toString(showFps));
         p.setProperty("lastHost", lastHost);
         p.setProperty("lastPort", Integer.toString(lastPort));
@@ -160,6 +168,10 @@ public final class PlayerProfile {
         fullscreen = Boolean.parseBoolean(p.getProperty("fullscreen", "false"));
         showMinimap = Boolean.parseBoolean(p.getProperty("minimap", "true"));
         render3d = Boolean.parseBoolean(p.getProperty("render3d", "true"));
+        controlMode = ControlMode.parse(p.getProperty("controls", "KEYBOARD"));
+        masterVolume = Math.max(0, Math.min(100, parseInt(p.getProperty("volumeMaster"), 80)));
+        musicVolume = Math.max(0, Math.min(100, parseInt(p.getProperty("volumeMusic"), 60)));
+        sfxVolume = Math.max(0, Math.min(100, parseInt(p.getProperty("volumeSfx"), 80)));
         showFps = Boolean.parseBoolean(p.getProperty("fps", "false"));
         lastHost = p.getProperty("lastHost", lastHost);
         lastPort = parseInt(p.getProperty("lastPort"), lastPort);
@@ -535,6 +547,25 @@ public final class PlayerProfile {
 
     public synchronized void setRender3d(boolean value) {
         render3d = value;
+    }
+
+    public synchronized ControlMode controlMode() {
+        return controlMode;
+    }
+
+    public synchronized void setControlMode(ControlMode mode) {
+        controlMode = mode == null ? ControlMode.KEYBOARD : mode;
+    }
+
+    /** Volumes de 0 à 100 : {général, musique, effets}. */
+    public synchronized int[] volumes() {
+        return new int[]{masterVolume, musicVolume, sfxVolume};
+    }
+
+    public synchronized void setVolumes(int master, int music, int sfx) {
+        masterVolume = Math.max(0, Math.min(100, master));
+        musicVolume = Math.max(0, Math.min(100, music));
+        sfxVolume = Math.max(0, Math.min(100, sfx));
     }
 
     public synchronized boolean showFps() {

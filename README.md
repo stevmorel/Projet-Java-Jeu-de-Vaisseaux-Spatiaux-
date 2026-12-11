@@ -97,6 +97,25 @@ La **physique ne change pas** : la partie se joue sur le plan z = 0, en (x, y, a
 (rotation, poussée vectorielle, collisions circulaires) ; le serveur et le réseau sont identiques. Seule la façon de
 montrer le monde change. La touche **V** (ou Options) rebascule sur la vue de dessus 2D d'origine.
 
+## Son, effets visuels et modes de commande
+
+* **Son** (package `client/audio`, `javax.sound.sampled`) : tous les sons sont **synthétisés par programme**, sans
+  fichier audio : tirs laser, impacts, explosions, téléportation, soins, objets, conquête, alarme de PV bas, clics
+  des menus, souffle du réacteur. La **musique** est générée en temps réel : ambiance calme dans les menus, thème de
+  combat en jeu dont la batterie et la basse montent quand des ennemis approchent. Volumes général / musique / effets
+  dans Options. Sans carte son, le jeu reste simplement silencieux.
+* **Effets visuels** : tremblement de l'écran (explosions proches, dégâts), flashs lumineux des explosions et des
+  tirs, bords de l'écran rouges quand on est touché et pulsation quand les PV sont bas.
+* **Trois modes de commande** (Options) : **Clavier** ; **Clavier + souris** (le vaisseau vise le pointeur, clic
+  gauche : tir, clic droit : avancer, molette : téléportation, clic molette : conquête) ; **Manette** Xbox ou
+  compatible (stick gauche : diriger, RT/A : avancer, LT : freiner, RB/X : tir, B : téléportation, croix + LB + Y :
+  objets, R3 : conquête, L3 : vue 3D, View : carte, Menu : pause, avec vibrations). Le clavier reste toujours actif,
+  et toucher la manette bascule automatiquement en mode Manette.
+* La manette est lue dans `xinput1_4.dll` de Windows avec l'API **Foreign Function & Memory** de Java SE
+  (`java.lang.foreign`, Java 22+), appelée par réflexion (`client/input/Gamepad`) : aucune bibliothèque externe, et
+  le projet compile toujours en Java 17 (sans manette). Java peut afficher un avertissement « restricted method » ;
+  il disparaît avec l'option de la JVM `--enable-native-access=ALL-UNNAMED`.
+
 ## Commandes par défaut (modifiables dans Options)
 
 | Action | Touches |
@@ -131,6 +150,8 @@ montrer le monde change. La touche **V** (ou Options) rebascule sur la vue de de
                    GameSession / SoloSession / NetworkSession
       client/render/   ShipRenderer (vaisseaux dessinés en Java 2D), CreatureRenderer, SpaceBackground (parallaxe)
       client/render3d/ Camera3D, Mesh, Shapes3D, Models3D, MeshPainter, Scene3D (moteur 3D en Java pur)
+      client/audio/    Sound (mixage temps réel), SfxSynth (effets synthétisés), MusicSynth (musique générée), Sfx
+      client/input/    Gamepad (manette XInput via java.lang.foreign)
       client/hud/      Radar (radar rond), WorldMap (carte Tab), Waypoint, Hotbar (inventaire)
       client/ui/       écrans du menu (MenuScreen, GarageScreen, MissionsScreen, OptionsScreen, ProfileScreen,
                        HelpScreen, MultiplayerScreen) et style commun (UiKit, Screen, ShipPreview)
@@ -155,6 +176,6 @@ montrer le monde change. La touche **V** (ou Options) rebascule sur la vue de de
     javac -encoding UTF-8 -d out $(find src -name "*.java")
     java -cp out com.spacegame.SelfTest
 
-60 vérifications : rendu 3D (caméra, modèles), monde continu, régions, téléportation sûre, combat entre joueurs, créatures (classes, combat,
+63 vérifications : son (musiques, effets), manette (appel natif), mode de commande, rendu 3D (caméra, modèles), monde continu, régions, téléportation sûre, combat entre joueurs, créatures (classes, combat,
 primes, zones de raid, encodage réseau), soins, objets, conquête de territoire, profil / missions / jetons / cibles du jour,
 réseau (noms uniques, modèle de vaisseau, ping, cadence, paquets invalides, départ d'un joueur, fin et relance).
