@@ -1,15 +1,14 @@
 # Odyssée Stellaire — Jeu de vaisseaux spatiaux (Projet Java n°7)
 
-📄 **[Rapport du projet](docs/RAPPORT.md)** (architecture, simulation, réseau, rendu 3D, tests).
+📄 **[Rapport du projet](docs/RAPPORT.md)** · 🖼️ **[Captures des tests (version finale)](docs/CAPTURES.md)**
 
-![Menu principal](docs/captures/capture-menu-manette.png)
+![Menu principal](docs/captures/01-menu-principal-navigation-manette.png)
 
 | | |
 |---|---|
-| ![Créatures en 3D](docs/captures/capture-3d-creatures.png) | ![Garage](docs/captures/capture-3d-garage.png) |
-| ![Carte du monde](docs/captures/capture-carte-manette.png) | ![Touches réglables](docs/captures/capture-options-touches.png) |
-| ![Boutique](docs/captures/capture-boutique.png) | ![Territoire](docs/captures/capture-territoire.png) |
-
+| ![Créatures en 3D](docs/captures/10-creatures-3d.png) | ![Garage](docs/captures/02-garage.png) |
+| ![Carte du monde](docs/captures/17-carte-du-monde.png) | ![Touches réglables](docs/captures/06-options-touches-reglables.png) |
+| ![Multijoueur](docs/captures/31-multijoueur-en-jeu.png) | ![Conquête](docs/captures/22-conquete-secteur.png) |
 
 100 % Java SE (Swing / Java 2D), aucune dépendance externe. Java 17 ou plus récent (testé avec Java 21).
 
